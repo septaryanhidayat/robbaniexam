@@ -6,12 +6,17 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
+import android.view.WindowManager
 import android.widget.ArrayAdapter
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.widget.doAfterTextChanged
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.textfield.TextInputEditText
 import com.google.gson.Gson
 import com.ryan.robbaniexam.R
 import com.ryan.robbaniexam.data.model.ExamSession
@@ -28,8 +33,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var securityManager: ExamSecurityManager
-    private var scannedExamSession: ExamSession? = null
+    private var isProgrammaticCodeChange: Boolean = false
     private var announcementStreamHandle: ExamRepository.StreamHandle? = null
+    internal var activeDialog: AlertDialog? = null
+        private set
+    internal var activeDialogTitle: String = ""
+        private set
 
     private val defaultClasses = listOf(
         "7A", "7B", "7C",
@@ -46,16 +55,35 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == RESULT_OK) {
             val qrCodeData = result.data?.getStringExtra("EXTRA_QR_RESULT")
             if (!qrCodeData.isNullOrBlank()) {
-                val parsedSession = ExamRepository.parseExamSessionFromQr(qrCodeData)
-                if (parsedSession != null && parsedSession.moodleUrl.isNotEmpty()) {
-                    scannedExamSession = parsedSession
-                    binding.etExamCode.setText(parsedSession.examCode)
-                    showExamPreview(parsedSession)
-                    Toast.makeText(this, "QR Berhasil: ${parsedSession.title}", Toast.LENGTH_SHORT).show()
-                } else {
-                    binding.etExamCode.setText(qrCodeData)
+                val trimmedQr = qrCodeData.trim()
+                val parsedSession = ExamRepository.parseExamSessionFromQr(trimmedQr)
+                if (parsedSession != null) {
+                    val candidateCode = parsedSession.examCode.trim()
+                    isProgrammaticCodeChange = true
+                    binding.etExamCode.setText(candidateCode)
+                    isProgrammaticCodeChange = false
                     hideExamPreview()
+                    verifyScannedQrAgainstServer(candidateCode)
+                    return@registerForActivityResult
                 }
+
+                if (trimmedQr.startsWith("{") || ExamRepository.isDirectUrlInput(trimmedQr)) {
+                    hideExamPreview()
+                    isProgrammaticCodeChange = true
+                    binding.etExamCode.setText("")
+                    isProgrammaticCodeChange = false
+                    showInfoDialog(
+                        title = "QR Code Ditolak",
+                        message = "QR Code berisi link bebas atau format tidak resmi. Pindai QR Code resmi dari Dashboard Pengawas."
+                    )
+                    return@registerForActivityResult
+                }
+
+                isProgrammaticCodeChange = true
+                binding.etExamCode.setText(trimmedQr)
+                isProgrammaticCodeChange = false
+                hideExamPreview()
+                verifyScannedQrAgainstServer(trimmedQr)
             }
         }
     }
@@ -82,6 +110,12 @@ class MainActivity : AppCompatActivity() {
         loadGlobalAnnouncement()
         loadDynamicClasses(classAdapter)
 
+        binding.etExamCode.doAfterTextChanged {
+            if (!isProgrammaticCodeChange) {
+                hideExamPreview()
+            }
+        }
+
         binding.tvSecurityChip.setOnClickListener {
             if (!securityManager.canDrawOverlays(this)) {
                 openOverlayPermissionSettings()
@@ -101,7 +135,7 @@ class MainActivity : AppCompatActivity() {
             val name = binding.etStudentName.text.toString().trim()
             val nis = binding.etStudentNis.text.toString().trim()
             val className = binding.actClass.text.toString().trim()
-            val codeOrUrl = binding.etExamCode.text.toString().trim()
+            val codeOrToken = binding.etExamCode.text.toString().trim()
 
             if (name.isEmpty()) {
                 binding.etStudentName.error = "Nama siswa wajib diisi"
@@ -111,8 +145,8 @@ class MainActivity : AppCompatActivity() {
                 binding.actClass.error = "Pilih / ketik kelas"
                 return@setOnClickListener
             }
-            if (codeOrUrl.isEmpty()) {
-                binding.etExamCode.error = "Kode Ujian / Link Ujian wajib diisi"
+            if (codeOrToken.isEmpty()) {
+                binding.etExamCode.error = "Kode / Token Ujian wajib diisi"
                 return@setOnClickListener
             }
 
@@ -142,57 +176,52 @@ class MainActivity : AppCompatActivity() {
                 nis = nis
             )
 
-            val proceedStart = {
-                val localScanned = scannedExamSession
-                if (localScanned != null && localScanned.examCode.equals(codeOrUrl, ignoreCase = true)) {
-                    launchExam(student, localScanned)
-                } else {
-                    setLoadingState(true)
-                    ExamRepository.resolveExamSessionWithStatusAsync(codeOrUrl) { result ->
-                        setLoadingState(false)
-                        when (result.status) {
-                            ExamRepository.ExamResolveStatus.FOUND_REMOTE -> {
-                                val resolved = result.session!!
-                                showExamPreview(resolved)
-                                launchExam(student, resolved)
-                            }
-                            ExamRepository.ExamResolveStatus.DIRECT_URL -> {
-                                launchExam(student, result.session!!)
-                            }
-                            ExamRepository.ExamResolveStatus.NOT_FOUND -> {
-                                hideExamPreview()
-                                AlertDialog.Builder(this)
-                                    .setTitle("Kode Ujian Tidak Ditemukan")
-                                    .setMessage("Kode \"$codeOrUrl\" belum terdaftar atau salah ketik. Pastikan kode sesuai dari Pengawas / pindai QR Code.")
-                                    .setPositiveButton("Periksa Lagi", null)
-                                    .show()
-                            }
-                            ExamRepository.ExamResolveStatus.NETWORK_ERROR -> {
-                                AlertDialog.Builder(this)
-                                    .setTitle("Koneksi Server Bermasalah")
-                                    .setMessage("Gagal memverifikasi kode ujian ke server. Periksa koneksi Wi-Fi / data seluler Anda lalu coba lagi.")
-                                    .setPositiveButton("OK", null)
-                                    .show()
-                            }
+            setLoadingState(true)
+            ExamRepository.resolveExamSessionWithStatusAsync(codeOrToken, className) { result ->
+                if (isFinishing || isDestroyed) return@resolveExamSessionWithStatusAsync
+                setLoadingState(false)
+                when (result.status) {
+                    ExamRepository.ExamResolveStatus.FOUND_REMOTE -> {
+                        val resolved = result.session!!
+                        showExamPreview(resolved)
+                        if (ExamRepository.requiresTokenInput(resolved, codeOrToken)) {
+                            showTokenVerificationDialog(student, resolved)
+                        } else {
+                            proceedWithOverlayCheckAndLaunch(student, resolved)
                         }
                     }
+                    ExamRepository.ExamResolveStatus.DIRECT_URL_NOT_ALLOWED -> {
+                        hideExamPreview()
+                        showInfoDialog(
+                            title = "Link / URL Bebas Ditolak",
+                            message = "Siswa tidak diperbolehkan masuk memakai alamat website/link langsung.\n\nMasukkan Kode Ujian atau Token Ujian resmi dari Pengawas, atau pindai QR Code Ujian.",
+                            positiveText = "Mengerti"
+                        )
+                    }
+                    ExamRepository.ExamResolveStatus.CLASS_NOT_ALLOWED -> {
+                        hideExamPreview()
+                        val allowedText = result.session?.targetClasses.orEmpty().joinToString(", ").ifEmpty { "-" }
+                        showInfoDialog(
+                            title = "Kelas Tidak Terdaftar",
+                            message = "Kelas \"$className\" tidak termasuk peserta untuk ujian \"${result.session?.title?.ifEmpty { resolvedCodeLabel(result.session, codeOrToken) }}\".\n\nKelas yang diizinkan: $allowedText",
+                            positiveText = "Perbaiki Kelas"
+                        )
+                    }
+                    ExamRepository.ExamResolveStatus.NOT_FOUND -> {
+                        hideExamPreview()
+                        showInfoDialog(
+                            title = "Token / Kode Ujian Tidak Terdaftar",
+                            message = "Kode atau token \"$codeOrToken\" belum terdaftar di server atau sudah tidak aktif.\n\nPastikan Anda memasukkan Kode/Token Ujian resmi dari Pengawas atau memindai QR Code yang aktif.",
+                            positiveText = "Periksa Lagi"
+                        )
+                    }
+                    ExamRepository.ExamResolveStatus.NETWORK_ERROR -> {
+                        showInfoDialog(
+                            title = "Koneksi Server Bermasalah",
+                            message = "Gagal memverifikasi kode/token ujian ke server. Periksa koneksi Wi-Fi / data seluler Anda lalu coba lagi."
+                        )
+                    }
                 }
-            }
-
-            // Recommend enabling Display Over Other Apps so Recent+Back cannot leave the exam unlocked
-            if (!securityManager.canDrawOverlays(this)) {
-                AlertDialog.Builder(this)
-                    .setTitle("Aktifkan Kunci Layar Penuh")
-                    .setMessage("Izinkan 'Tampilkan di atas aplikasi lain' agar aplikasi tetap mengunci layar jika tombol Recent + Back ditekan.")
-                    .setPositiveButton("Aktifkan Izin") { _, _ ->
-                        openOverlayPermissionSettings()
-                    }
-                    .setNegativeButton("Lanjutkan Ujian") { _, _ ->
-                        proceedStart()
-                    }
-                    .show()
-            } else {
-                proceedStart()
             }
         }
     }
@@ -214,6 +243,8 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         announcementStreamHandle?.stop()
         announcementStreamHandle = null
+        activeDialog?.dismiss()
+        activeDialog = null
     }
 
     private fun loadDynamicClasses(adapter: ArrayAdapter<String>) {
@@ -296,8 +327,9 @@ class MainActivity : AppCompatActivity() {
     private fun showExamPreview(session: ExamSession) {
         binding.tvPreviewExamTitle.text = session.title.ifEmpty { "Sesi Ujian Siap" }
         val subjectText = if (session.subject.isNotEmpty()) "${session.subject} • " else ""
+        val tokenBadge = if (session.token.trim().isNotEmpty()) " • Token Wajib" else ""
         binding.tvPreviewExamMeta.text =
-            "${subjectText}Kode: ${session.examCode} • Durasi ${session.durationMinutes} menit • Batas ${session.maxViolations}x"
+            "${subjectText}Kode: ${session.examCode} • Durasi ${session.durationMinutes} menit • Batas ${session.maxViolations}x$tokenBadge"
         binding.layoutExamPreview.visibility = View.VISIBLE
     }
 
@@ -307,7 +339,138 @@ class MainActivity : AppCompatActivity() {
 
     private fun setLoadingState(loading: Boolean) {
         binding.btnStartExam.isEnabled = !loading
-        binding.btnStartExam.text = if (loading) "Memverifikasi Kode Ujian..." else getString(R.string.btn_start_exam)
+        binding.btnStartExam.text = if (loading) "Memverifikasi Kode & Token..." else getString(R.string.btn_start_exam)
+    }
+
+    private fun resolvedCodeLabel(session: ExamSession?, fallback: String): String {
+        return session?.examCode?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    private fun verifyScannedQrAgainstServer(candidateCode: String) {
+        if (!securityManager.isNetworkConnected(this)) {
+            Toast.makeText(this, "Offline: sambungkan internet untuk verifikasi QR Code ke server.", Toast.LENGTH_LONG).show()
+            return
+        }
+        setLoadingState(true)
+        ExamRepository.resolveExamSessionWithStatusAsync(candidateCode) { result ->
+            if (isFinishing || isDestroyed) return@resolveExamSessionWithStatusAsync
+            setLoadingState(false)
+            when (result.status) {
+                ExamRepository.ExamResolveStatus.FOUND_REMOTE -> {
+                    val resolved = result.session!!
+                    showExamPreview(resolved)
+                    Toast.makeText(this, "QR Terverifikasi: ${resolved.title}", Toast.LENGTH_SHORT).show()
+                }
+                ExamRepository.ExamResolveStatus.DIRECT_URL_NOT_ALLOWED,
+                ExamRepository.ExamResolveStatus.NOT_FOUND -> {
+                    hideExamPreview()
+                    showInfoDialog(
+                        title = "QR / Kode Ujian Tidak Terdaftar",
+                        message = "Kode \"$candidateCode\" tidak terdaftar di server atau ujian sudah dihapus Pengawas."
+                    )
+                }
+                ExamRepository.ExamResolveStatus.CLASS_NOT_ALLOWED,
+                ExamRepository.ExamResolveStatus.NETWORK_ERROR -> {
+                    hideExamPreview()
+                    showInfoDialog(
+                        title = "Gagal Memverifikasi QR Code",
+                        message = "Tidak dapat memeriksa QR Code ke server. Periksa koneksi internet Anda lalu coba lagi."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showInfoDialog(title: String, message: String, positiveText: String = "OK") {
+        activeDialog?.dismiss()
+        activeDialogTitle = title
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(positiveText, null)
+            .create()
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+                activeDialogTitle = ""
+            }
+        }
+        activeDialog = dialog
+        dialog.show()
+    }
+
+    private fun showTokenVerificationDialog(student: StudentInfo, session: ExamSession) {
+        val dialogView = layoutInflater.inflate(R.layout.dialog_exam_token, null)
+        val subtitle = dialogView.findViewById<TextView>(R.id.tvTokenDialogSubtitle)
+        val etToken = dialogView.findViewById<TextInputEditText>(R.id.etExamTokenInput)
+        val btnCancel = dialogView.findViewById<MaterialButton>(R.id.btnCancelToken)
+        val btnConfirm = dialogView.findViewById<MaterialButton>(R.id.btnConfirmToken)
+
+        subtitle.text = "Ujian \"${session.title.ifEmpty { session.examCode }}\" memerlukan Token Ujian resmi dari Pengawas."
+
+        activeDialog?.dismiss()
+        activeDialogTitle = getString(R.string.exam_token_dialog_title)
+        val dialog = AlertDialog.Builder(this)
+            .setView(dialogView)
+            .setCancelable(false)
+            .create()
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+                activeDialogTitle = ""
+            }
+        }
+        activeDialog = dialog
+
+        btnCancel.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        btnConfirm.setOnClickListener {
+            val enteredToken = etToken.text?.toString()?.trim() ?: ""
+            if (enteredToken.isEmpty()) {
+                etToken.error = "Token Ujian wajib diisi"
+                return@setOnClickListener
+            }
+            if (!ExamRepository.verifyExamToken(enteredToken, session)) {
+                etToken.error = "Token tidak terdaftar / tidak cocok!"
+                Toast.makeText(this, "Token ditolak! Minta token resmi dari pengawas.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            dialog.dismiss()
+            proceedWithOverlayCheckAndLaunch(student, session)
+        }
+
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.show()
+        etToken.requestFocus()
+    }
+
+    private fun proceedWithOverlayCheckAndLaunch(student: StudentInfo, session: ExamSession) {
+        if (!securityManager.canDrawOverlays(this)) {
+            activeDialog?.dismiss()
+            activeDialogTitle = "Aktifkan Kunci Layar Penuh"
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("Aktifkan Kunci Layar Penuh")
+                .setMessage("Izinkan 'Tampilkan di atas aplikasi lain' agar aplikasi tetap mengunci layar jika tombol Recent + Back ditekan.")
+                .setPositiveButton("Aktifkan Izin") { _, _ ->
+                    openOverlayPermissionSettings()
+                }
+                .setNegativeButton("Lanjutkan Ujian") { _, _ ->
+                    launchExam(student, session)
+                }
+                .create()
+            dialog.setOnDismissListener {
+                if (activeDialog === dialog) {
+                    activeDialog = null
+                    activeDialogTitle = ""
+                }
+            }
+            activeDialog = dialog
+            dialog.show()
+        } else {
+            launchExam(student, session)
+        }
     }
 
     private fun launchExam(student: StudentInfo, session: ExamSession) {

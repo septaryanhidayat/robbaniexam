@@ -10,8 +10,8 @@ android {
         applicationId = "com.ryan.robbaniexam"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.0.3"
+        versionCode = 6
+        versionName = "2.0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

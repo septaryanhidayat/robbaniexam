@@ -182,7 +182,17 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         examSession = try {
             Gson().fromJson(sessionJson, ExamSession::class.java) ?: ExamSession()
         } catch (_: Exception) {
-            ExamSession(moodleUrl = "https://elearning.robbani.sch.id")
+            ExamSession()
+        }
+
+        val sessionUrl = examSession.moodleUrl.trim()
+        val hasValidUrlScheme = sessionUrl.startsWith("http://", ignoreCase = true) ||
+            sessionUrl.startsWith("https://", ignoreCase = true) ||
+            sessionUrl == "about:blank"
+        if (examSession.examCode.trim().isEmpty() || !hasValidUrlScheme) {
+            Toast.makeText(this, "Sesi ujian tidak valid atau token tidak terdaftar.", Toast.LENGTH_LONG).show()
+            finish()
+            return
         }
 
         val maxAllowed = examSession.maxViolations.coerceAtLeast(1)

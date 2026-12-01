@@ -77,7 +77,7 @@
                     android:paddingTop="4dp"
                     android:paddingEnd="10dp"
                     android:paddingBottom="4dp"
-                    android:text="v2.0"
+                    android:text="v2.0.4"
                     android:textColor="#FBBF24"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -214,7 +214,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:layout_marginBottom="16dp"
-                    android:text="Lengkapi data diri dan kode/QR ujian dari guru"
+                    android:text="Lengkapi data diri dan kode/token/QR ujian dari pengawas"
                     android:textColor="@color/text_sub"
                     android:textSize="12sp" />
 
@@ -295,7 +295,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:hint="@string/exam_code_hint"
-                        android:inputType="textUri"
+                        android:inputType="textCapCharacters|textNoSuggestions"
                         android:textColor="@color/text_main" />
                 </com.google.android.material.textfield.TextInputLayout>
 

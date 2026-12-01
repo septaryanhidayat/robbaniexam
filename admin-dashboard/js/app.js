@@ -631,6 +631,9 @@ document.addEventListener("DOMContentLoaded", function () {
 
         container.innerHTML = exams.map(exam => {
             const classesLabel = Array.isArray(exam.targetClasses) ? exam.targetClasses.join(", ") : "Semua Kelas";
+            const tokenHtml = exam.token
+                ? `<span class="badge bg-warning-subtle text-dark border border-warning-subtle font-mono" style="cursor:pointer;" onclick="copyExamToken('${escapeHtml(exam.token)}')" title="Klik untuk salin token">${escapeHtml(exam.token)} <i class="fas fa-copy ms-1 small"></i></span>`
+                : `<span class="text-muted">Tanpa Token</span>`;
             return `
                 <div class="col-md-6 col-xl-4">
                     <div class="exam-card">
@@ -643,6 +646,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         <h6 class="fw-800 text-dark mb-2">${escapeHtml(exam.title)}</h6>
                         <div class="small text-muted mb-1"><i class="fas fa-chalkboard-user me-2 text-primary"></i>${escapeHtml(exam.teacherName || "-")}</div>
                         <div class="small text-muted mb-1"><i class="fas fa-users me-2 text-primary"></i>Kelas: ${escapeHtml(classesLabel)}</div>
+                        <div class="small text-muted mb-1"><i class="fas fa-ticket me-2 text-primary"></i>Token: ${tokenHtml}</div>
                         <div class="small text-muted mb-2"><i class="fas fa-stopwatch me-2 text-primary"></i>${exam.durationMinutes || 90} menit • Maks ${exam.maxViolations || 3}x • PIN: <span class="font-mono fw-bold">${escapeHtml(exam.adminPin || "123456")}</span></div>
                         <div class="small bg-light p-2 rounded-3 text-break mb-3 border">
                             <i class="fas fa-link me-1 text-primary"></i>
@@ -845,6 +849,7 @@ document.addEventListener("DOMContentLoaded", function () {
             durationMinutes: parseInt(document.getElementById("examDuration").value) || 90,
             maxViolations: parseInt(document.getElementById("examMaxViolations").value) || 3,
             adminPin: document.getElementById("examPin").value.trim() || "123456",
+            active: true,
             createdAt: existingCode ? (examsMap[existingCode]?.createdAt || Date.now()) : Date.now()
         };
 
@@ -866,6 +871,10 @@ document.addEventListener("DOMContentLoaded", function () {
         document.getElementById("qrModalTitle").innerText = exam.title;
         document.getElementById("qrExamCodeDisplay").innerText = exam.examCode;
         document.getElementById("qrExamPinDisplay").innerText = exam.adminPin;
+        const tokenStatusEl = document.getElementById("qrExamTokenStatusDisplay");
+        if (tokenStatusEl) {
+            tokenStatusEl.innerText = exam.token ? "Wajib diisi siswa saat masuk" : "Tanpa Token";
+        }
         document.getElementById("qrExamMaxViolationsDisplay").innerText = (exam.maxViolations || 3) + "x";
         document.getElementById("qrMoodleUrlDisplay").innerText = exam.moodleUrl;
 
@@ -877,7 +886,6 @@ document.addEventListener("DOMContentLoaded", function () {
             subject: exam.subject || "",
             teacherName: exam.teacherName || "",
             moodleUrl: exam.moodleUrl,
-            token: exam.token || "",
             durationMinutes: exam.durationMinutes || 90,
             maxViolations: exam.maxViolations || 3,
             adminPin: exam.adminPin || "123456"
@@ -891,6 +899,16 @@ document.addEventListener("DOMContentLoaded", function () {
         showCenterSwal({
             title: "Kode Ujian Disalin",
             html: `<div class="fs-5 fw-bold text-primary font-mono">${escapeHtml(code)}</div><p class="text-muted small mb-0 mt-1">Bagikan kode ini kepada siswa untuk masuk ujian.</p>`,
+            icon: "success",
+            timer: 1800
+        });
+    };
+
+    window.copyExamToken = function (token) {
+        navigator.clipboard?.writeText(token);
+        showCenterSwal({
+            title: "Token Ujian Disalin",
+            html: `<div class="fs-5 fw-bold text-warning-emphasis font-mono">${escapeHtml(token)}</div><p class="text-muted small mb-0 mt-1">Bagikan token ini saat ujian siap dimulai.</p>`,
             icon: "success",
             timer: 1800
         });

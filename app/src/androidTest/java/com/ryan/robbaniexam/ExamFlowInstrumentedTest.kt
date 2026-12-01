@@ -3,10 +3,12 @@ package com.ryan.robbaniexam
 import android.content.Intent
 import android.os.SystemClock
 import android.view.View
+import android.widget.AutoCompleteTextView
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.textfield.TextInputEditText
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.ryan.robbaniexam.data.model.ExamSession
@@ -29,6 +31,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -211,6 +214,80 @@ class ExamFlowInstrumentedTest {
         }
     }
 
+    @Test
+    fun mainActivity_rejectsUnregisteredTokenUrlAndWrongClassThenAllowsValidToken() {
+        mockFirebase.registerExamJson(
+            "RBN2002",
+            """{"examCode":"RBN2002","title":"Ujian MTK 7A","subject":"Matematika","moodleUrl":"https://elearning.robbani.sch.id/quiz","token":"MTK2026","targetClasses":["7A"],"durationMinutes":60,"maxViolations":3,"adminPin":"123456","active":true}"""
+        )
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            SystemClock.sleep(500)
+
+            fun expectDialog(expectedTitle: String) {
+                val shown = waitUntil(5000L) {
+                    var ok = false
+                    scenario.onActivity { activity ->
+                        ok = activity.activeDialog?.isShowing == true &&
+                            activity.activeDialogTitle == expectedTitle
+                    }
+                    ok
+                }
+                assertTrue("Expected dialog '$expectedTitle'", shown)
+            }
+
+            // 1. Direct URL must be rejected
+            scenario.onActivity { activity ->
+                activity.findViewById<TextInputEditText>(R.id.etStudentName).setText("Ahmad")
+                activity.findViewById<AutoCompleteTextView>(R.id.actClass).setText("7A", false)
+                activity.findViewById<TextInputEditText>(R.id.etExamCode).setText("https://google.com")
+                activity.findViewById<View>(R.id.btnStartExam).performClick()
+            }
+            expectDialog("Link / URL Bebas Ditolak")
+            scenario.onActivity { it.activeDialog?.dismiss() }
+
+            // 2. Unregistered token/code must be rejected
+            scenario.onActivity { activity ->
+                activity.findViewById<TextInputEditText>(R.id.etExamCode).setText("TIDAKADA")
+                activity.findViewById<View>(R.id.btnStartExam).performClick()
+            }
+            expectDialog("Token / Kode Ujian Tidak Terdaftar")
+            scenario.onActivity { it.activeDialog?.dismiss() }
+
+            // 3. Wrong student class must be rejected
+            scenario.onActivity { activity ->
+                activity.findViewById<AutoCompleteTextView>(R.id.actClass).setText("8B", false)
+                activity.findViewById<TextInputEditText>(R.id.etExamCode).setText("RBN2002")
+                activity.findViewById<View>(R.id.btnStartExam).performClick()
+            }
+            expectDialog("Kelas Tidak Terdaftar")
+            scenario.onActivity { it.activeDialog?.dismiss() }
+
+            // 4. Valid class + registered examCode triggers mandatory Token Ujian dialog & rejects wrong token
+            scenario.onActivity { activity ->
+                activity.findViewById<AutoCompleteTextView>(R.id.actClass).setText("7A", false)
+                activity.findViewById<TextInputEditText>(R.id.etExamCode).setText("RBN2002")
+                activity.findViewById<View>(R.id.btnStartExam).performClick()
+            }
+            expectDialog("Verifikasi Token Ujian")
+
+            scenario.onActivity { activity ->
+                val dlg = activity.activeDialog!!
+                val etToken = dlg.findViewById<TextInputEditText>(R.id.etExamTokenInput)!!
+                val btnConfirm = dlg.findViewById<View>(R.id.btnConfirmToken)!!
+                etToken.setText("SALAH")
+                btnConfirm.performClick()
+                assertTrue("Wrong token must keep token dialog open", dlg.isShowing)
+                assertTrue("Error should be shown for wrong token", etToken.error != null)
+
+                // 5. Correct token verifies and dismisses token gate
+                etToken.setText("MTK2026")
+                btnConfirm.performClick()
+                assertFalse("Correct token must dismiss token gate", dlg.isShowing)
+            }
+        }
+    }
+
     private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -225,6 +302,7 @@ class ExamFlowInstrumentedTest {
         private val running = AtomicBoolean(false)
         private val studentStreams = CopyOnWriteArrayList<OutputStream>()
         private val announcementStreams = CopyOnWriteArrayList<OutputStream>()
+        private val exams = ConcurrentHashMap<String, String>()
 
         @Volatile
         var lastStudentStatus: String = ""
@@ -237,6 +315,10 @@ class ExamFlowInstrumentedTest {
 
         val port: Int
             get() = serverSocket?.localPort ?: 0
+
+        fun registerExamJson(code: String, json: String) {
+            exams[code.uppercase()] = json
+        }
 
         fun start() {
             serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
@@ -374,6 +456,14 @@ class ExamFlowInstrumentedTest {
                 val respJson = when {
                     path.contains("/settings/announcement") -> currentAnnouncementJson
                     path.contains("/students/") -> currentStudentJson
+                    path == "/exams.json" -> {
+                        val entries = exams.entries.joinToString(",") { (k, v) -> "\"$k\":$v" }
+                        "{$entries}"
+                    }
+                    path.startsWith("/exams/") && path.endsWith(".json") -> {
+                        val key = path.removePrefix("/exams/").removeSuffix(".json").uppercase()
+                        exams[key] ?: "null"
+                    }
                     path.contains("/classes") -> "{}"
                     else -> "null"
                 }

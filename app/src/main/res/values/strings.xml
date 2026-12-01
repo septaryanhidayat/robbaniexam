@@ -8,9 +8,11 @@
     <string name="student_name_hint">Nama Lengkap Siswa</string>
     <string name="student_class_hint">Pilih / Ketik Kelas (Contoh: 7A, X IPA 1)</string>
     <string name="student_nis_hint">NIS / Nomor Peserta (Opsional)</string>
-    <string name="exam_code_hint">Kode Ujian atau Link Ujian</string>
+    <string name="exam_code_hint">Kode / Token Ujian Resmi</string>
     <string name="btn_start_exam">Mulai Kerjakan Ujian</string>
     <string name="btn_scan_qr">Pindai QR Code Ujian</string>
+    <string name="exam_token_dialog_title">Verifikasi Token Ujian</string>
+    <string name="exam_token_input_hint">Masukkan Token Ujian dari Pengawas</string>
 
     <!-- Security & Warnings -->
     <string name="warning_title">Peringatan Kecurangan!</string>
