@@ -44,21 +44,24 @@
         <activity
             android:name=".ui.main.MainActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize"
             android:windowSoftInputMode="adjustResize" />
 
         <!-- QR Code Scanner -->
         <activity
             android:name=".ui.scan.QrScanActivity"
             android:exported="false"
-            android:screenOrientation="portrait" />
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize" />
 
         <!-- Secure Exam WebView Activity (Locked Kiosk Mode) -->
         <activity
             android:name=".ui.exam.ExamActivity"
             android:exported="false"
             android:launchMode="singleInstance"
-            android:screenOrientation="portrait"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize"
             android:showWhenLocked="true"
             android:turnScreenOn="true"

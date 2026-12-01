@@ -8,8 +8,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -37,6 +39,7 @@ class ExamSecurityManager(
     private var lastViolationTimestamp: Long = 0L
     private var unlockGraceUntilMs: Long = 0L
     private var lastLockTaskRequestAtMs: Long = 0L
+    private var hasAttemptedLockTask: Boolean = false
     private val _violationHistory = mutableListOf<ViolationLog>()
     val violationHistory: List<ViolationLog> get() = _violationHistory.toList()
 
@@ -59,11 +62,32 @@ class ExamSecurityManager(
 
     fun enableImmersiveMode() {
         val act = activity ?: return
+        if (isKeyboardVisible()) return
         WindowCompat.setDecorFitsSystemWindows(act.window, false)
         val controller = WindowInsetsControllerCompat(act.window, act.window.decorView)
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    fun isScreenInteractive(): Boolean {
+        val act = activity ?: return true
+        return try {
+            val pm = act.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+            pm.isInteractive
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun isKeyboardVisible(): Boolean {
+        val act = activity ?: return false
+        return try {
+            val insets = ViewCompat.getRootWindowInsets(act.window.decorView)
+            insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun enableKeepScreenOn() {
@@ -100,7 +124,8 @@ class ExamSecurityManager(
         try {
             if (!isLockTaskCurrentlyActive()) {
                 val now = timeProvider()
-                if (force || lastLockTaskRequestAtMs == 0L || (now - lastLockTaskRequestAtMs) >= 6000L) {
+                if (!hasAttemptedLockTask || (force && (lastLockTaskRequestAtMs == 0L || (now - lastLockTaskRequestAtMs) >= 6000L))) {
+                    hasAttemptedLockTask = true
                     lastLockTaskRequestAtMs = now
                     act.startLockTask()
                 }
@@ -120,7 +145,7 @@ class ExamSecurityManager(
         examCode: String
     ): Boolean {
         val act = activity ?: return false
-        if (isExamLocked || isAdminDialogOpen || isWithinUnlockGrace() || act.isFinishing || act.isDestroyed) {
+        if (isExamLocked || isAdminDialogOpen || isWithinUnlockGrace() || !isScreenInteractive() || act.isFinishing || act.isDestroyed) {
             return false
         }
 
@@ -144,10 +169,12 @@ class ExamSecurityManager(
      */
     fun reorderExamToFront() {
         val act = activity ?: return
-        if (isAdminDialogOpen || act.isFinishing || act.isDestroyed) return
+        if (isAdminDialogOpen || !isScreenInteractive() || act.isFinishing || act.isDestroyed) return
 
         try {
-            startLockTaskIfSupported()
+            if (wasLockTaskActive) {
+                startLockTaskIfSupported(force = true)
+            }
             val am = act.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             am?.moveTaskToFront(act.taskId, ActivityManager.MOVE_TASK_WITH_HOME)
 
@@ -159,9 +186,11 @@ class ExamSecurityManager(
             act.startActivity(intent)
 
             mainHandler.postDelayed({
-                if (!isAdminDialogOpen && !act.isFinishing && !act.isDestroyed) {
+                if (!isAdminDialogOpen && isScreenInteractive() && !act.isFinishing && !act.isDestroyed) {
                     try {
-                        startLockTaskIfSupported()
+                        if (wasLockTaskActive) {
+                            startLockTaskIfSupported(force = true)
+                        }
                         am?.moveTaskToFront(act.taskId, ActivityManager.MOVE_TASK_WITH_HOME)
                         enableImmersiveMode()
                     } catch (_: Exception) {
@@ -173,10 +202,15 @@ class ExamSecurityManager(
         }
     }
 
+    fun cancelPendingReorders() {
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
     fun stopLockTaskIfActive() {
         val act = activity ?: return
         try {
             wasLockTaskActive = false
+            cancelPendingReorders()
             act.stopLockTask()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -261,6 +295,7 @@ class ExamSecurityManager(
         violationCount = 0
         lastViolationTimestamp = 0L
         wasLockTaskActive = false
+        hasAttemptedLockTask = false
         unlockGraceUntilMs = if (gracePeriodMs > 0L) timeProvider() + gracePeriodMs else 0L
     }
 }

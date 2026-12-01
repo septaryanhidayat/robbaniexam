@@ -3,6 +3,7 @@ package com.ryan.robbaniexam
 import com.ryan.robbaniexam.data.model.ExamSession
 import com.ryan.robbaniexam.data.repository.ExamRepository
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -114,6 +115,18 @@ class ExamRepositoryTest {
         assertNotNull(cleared)
         assertEquals("", cleared?.message)
         assertEquals(0L, cleared?.updatedAt)
+    }
+
+    @Test
+    fun streamHandle_tracksConnectionAndStopsCleanly() {
+        val handle = ExamRepository.StreamHandle()
+        assertFalse(handle.isConnected)
+        assertFalse(handle.isCancelled)
+        handle.isConnected = true
+        assertTrue(handle.isConnected)
+        handle.stop()
+        assertFalse(handle.isConnected)
+        assertTrue(handle.isCancelled)
     }
 }
 

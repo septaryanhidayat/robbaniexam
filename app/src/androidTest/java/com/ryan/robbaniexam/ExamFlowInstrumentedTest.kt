@@ -103,11 +103,26 @@ class ExamFlowInstrumentedTest {
         }
 
         ActivityScenario.launch<ExamActivity>(intent).use { scenario ->
-            // Wait for SSE streams to connect
+            // Wait for single student SSE stream to connect (no redundant announcement SSE stream)
             assertTrue("Student SSE stream should connect", waitUntil(5000L) { mockFirebase.studentSseCount() > 0 })
-            assertTrue("Announcement SSE stream should connect", waitUntil(5000L) { mockFirebase.announcementSseCount() > 0 })
+            assertEquals("ExamActivity should use only 1 SSE stream", 0, mockFirebase.announcementSseCount())
 
-            // Trigger 3 violations to lock the exam screen
+            // Verify anti-copy CSS excludes inputs/textareas/selects so login & essays stay editable,
+            // and transient focus loss (keyboard/autofill/select popup) does NOT cause cheating violations!
+            scenario.onActivity { activity ->
+                val js = activity.buildAntiCopyJs()
+                assertTrue(js.contains(":not(input):not(textarea):not(select)"))
+                assertTrue(js.contains("isEditable(e.target)"))
+
+                activity.onWindowFocusChanged(false)
+                activity.onWindowFocusChanged(false)
+                activity.onWindowFocusChanged(false)
+                val sec = activity.securityManagerForTest()
+                assertFalse("Transient focus changes must never lock student", sec.isExamLocked)
+                assertEquals(0, sec.violationCount)
+            }
+
+            // Trigger 3 real violations to lock the exam screen
             scenario.onActivity { activity ->
                 val sec = activity.securityManagerForTest()
                 assertTrue(sec.recordViolation(ViolationType.APP_SWITCHED, "Pelanggaran 1"))
@@ -177,8 +192,11 @@ class ExamFlowInstrumentedTest {
             }
             assertTrue("Private message must show on ExamActivity", gotPrivateMsg)
 
-            // Test mass announcement delivery during active exam
+            // Test mass announcement delivery during active exam via light poll
             mockFirebase.publishAnnouncement("Pengumuman masal: waktu kurang 10 menit!", 1795750020000L)
+            scenario.onActivity { activity ->
+                activity.pollAnnouncementForTest()
+            }
             val gotMassMsg = waitUntil(5000L) {
                 var ok = false
                 scenario.onActivity { activity ->

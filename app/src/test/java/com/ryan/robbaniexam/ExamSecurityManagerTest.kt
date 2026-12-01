@@ -89,5 +89,13 @@ class ExamSecurityManagerTest {
         assertFalse(manager.verifyAdminPin("", "123456"))
         assertTrue(manager.verifyAdminPin("123456", ""))
     }
+
+    @Test
+    fun checkAndEnforceUnpinAttempt_safeWithNullActivityAndInteractiveDefault() {
+        val manager = ExamSecurityManager(activity = null)
+        assertTrue(manager.isScreenInteractive())
+        assertFalse(manager.isKeyboardVisible())
+        assertFalse(manager.checkAndEnforceUnpinAttempt("Ali", "7A", "RBN1"))
+    }
 }
 

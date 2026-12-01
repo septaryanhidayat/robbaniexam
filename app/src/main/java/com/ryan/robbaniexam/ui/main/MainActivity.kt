@@ -148,12 +148,33 @@ class MainActivity : AppCompatActivity() {
                     launchExam(student, localScanned)
                 } else {
                     setLoadingState(true)
-                    ExamRepository.resolveExamSessionAsync(codeOrUrl) { resolvedSession, fromFirebase ->
+                    ExamRepository.resolveExamSessionWithStatusAsync(codeOrUrl) { result ->
                         setLoadingState(false)
-                        if (fromFirebase) {
-                            showExamPreview(resolvedSession)
+                        when (result.status) {
+                            ExamRepository.ExamResolveStatus.FOUND_REMOTE -> {
+                                val resolved = result.session!!
+                                showExamPreview(resolved)
+                                launchExam(student, resolved)
+                            }
+                            ExamRepository.ExamResolveStatus.DIRECT_URL -> {
+                                launchExam(student, result.session!!)
+                            }
+                            ExamRepository.ExamResolveStatus.NOT_FOUND -> {
+                                hideExamPreview()
+                                AlertDialog.Builder(this)
+                                    .setTitle("Kode Ujian Tidak Ditemukan")
+                                    .setMessage("Kode \"$codeOrUrl\" belum terdaftar atau salah ketik. Pastikan kode sesuai dari Pengawas / pindai QR Code.")
+                                    .setPositiveButton("Periksa Lagi", null)
+                                    .show()
+                            }
+                            ExamRepository.ExamResolveStatus.NETWORK_ERROR -> {
+                                AlertDialog.Builder(this)
+                                    .setTitle("Koneksi Server Bermasalah")
+                                    .setMessage("Gagal memverifikasi kode ujian ke server. Periksa koneksi Wi-Fi / data seluler Anda lalu coba lagi.")
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                            }
                         }
-                        launchExam(student, resolvedSession)
                     }
                 }
             }

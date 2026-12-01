@@ -10,16 +10,19 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Synthesizes crisp alarm tones on Android's ALARM audio stream so alerts work offline
- * and remain audible for several seconds when a student violates exam rules.
+ * Synthesizes clean alert chimes on Android's ALARM audio stream without harsh distortion
+ * or concurrent AudioTrack races.
  */
 object ExamAlarmPlayer {
     private const val SAMPLE_RATE = 22050
     private val isPlaying = AtomicBoolean(false)
+    private val playbackGeneration = AtomicLong(0L)
+    private val trackLock = Any()
 
     @Volatile
     private var activeThread: Thread? = null
@@ -28,24 +31,43 @@ object ExamAlarmPlayer {
     private var activeTrack: AudioTrack? = null
 
     fun playWarningBeep(context: Context) {
-        triggerVibration(context, longArrayOf(0, 220, 120, 220))
-        playSirenAsync(context.applicationContext, durationMs = 1200L, lowFreq = 780.0, highFreq = 1040.0, cycleMs = 300)
+        triggerVibration(context, longArrayOf(0, 150))
+        playSirenAsync(
+            context = context.applicationContext,
+            durationMs = 600L,
+            lowFreq = 820.0,
+            highFreq = 1120.0,
+            cycleMs = 600,
+            amplitude = 0.50,
+            boostVolume = false
+        )
     }
 
-    fun playEmergencySiren(context: Context, durationMs: Long = 4500L) {
-        triggerVibration(context, longArrayOf(0, 400, 150, 400, 150, 500, 150, 400))
-        playSirenAsync(context.applicationContext, durationMs = durationMs, lowFreq = 820.0, highFreq = 1320.0, cycleMs = 450)
+    fun playEmergencySiren(context: Context, durationMs: Long = 3200L) {
+        triggerVibration(context, longArrayOf(0, 260, 180, 260))
+        playSirenAsync(
+            context = context.applicationContext,
+            durationMs = durationMs,
+            lowFreq = 760.0,
+            highFreq = 1160.0,
+            cycleMs = 650,
+            amplitude = 0.72,
+            boostVolume = true
+        )
     }
 
     fun stopAlarm() {
+        playbackGeneration.incrementAndGet()
         isPlaying.set(false)
-        try {
-            activeTrack?.pause()
-            activeTrack?.flush()
-            activeTrack?.release()
-        } catch (_: Exception) {
-        } finally {
-            activeTrack = null
+        synchronized(trackLock) {
+            try {
+                activeTrack?.pause()
+                activeTrack?.flush()
+                activeTrack?.release()
+            } catch (_: Exception) {
+            } finally {
+                activeTrack = null
+            }
         }
         try {
             activeThread?.interrupt()
@@ -60,45 +82,46 @@ object ExamAlarmPlayer {
         durationMs: Long,
         lowFreq: Double,
         highFreq: Double,
-        cycleMs: Int
+        cycleMs: Int,
+        amplitude: Double,
+        boostVolume: Boolean
     ) {
         stopAlarm()
+        val myGeneration = playbackGeneration.incrementAndGet()
         isPlaying.set(true)
 
         val thread = Thread {
             var track: AudioTrack? = null
             try {
-                boostAlarmStreamIfMuted(context)
+                if (boostVolume) {
+                    boostAlarmStreamIfMuted(context)
+                }
 
-                val totalSamples = ((SAMPLE_RATE * durationMs) / 1000L).toInt().coerceAtLeast(SAMPLE_RATE / 2)
+                val totalSamples = ((SAMPLE_RATE * durationMs) / 1000L).toInt().coerceAtLeast(SAMPLE_RATE / 3)
                 val samples = ShortArray(totalSamples)
                 val cycleSamples = ((SAMPLE_RATE * cycleMs) / 1000.0).coerceAtLeast(1.0)
                 var phase = 0.0
+                val fadeSamples = (SAMPLE_RATE * 0.05).toInt().coerceAtLeast(1)
 
                 for (i in 0 until totalSamples) {
-                    if (!isPlaying.get()) break
+                    if (playbackGeneration.get() != myGeneration || !isPlaying.get()) break
                     val cyclePos = (i % cycleSamples.toInt()) / cycleSamples
-                    // Smooth triangle sweep between lowFreq and highFreq
                     val sweep = if (cyclePos < 0.5) cyclePos * 2.0 else (1.0 - cyclePos) * 2.0
                     val freq = lowFreq + (highFreq - lowFreq) * sweep
                     phase += 2.0 * PI * freq / SAMPLE_RATE
 
-                    // Apply short fade-in/fade-out envelope to avoid clicks
-                    val fadeSamples = (SAMPLE_RATE * 0.04).toInt()
                     val envelope = when {
                         i < fadeSamples -> i.toDouble() / fadeSamples
                         i > totalSamples - fadeSamples -> (totalSamples - i).toDouble() / fadeSamples
                         else -> 1.0
                     }.coerceIn(0.0, 1.0)
 
-                    // Rich sawtooth/square-blended alarm timbre at high clarity
-                    val fundamental = sin(phase)
-                    val harmonic = 0.3 * sin(phase * 2.0)
-                    val sampleVal = ((fundamental + harmonic) / 1.3) * envelope * 0.88
+                    // Pure sine wave avoids electric-shaver buzzing artifacts on tablet speakers
+                    val sampleVal = sin(phase) * envelope * amplitude
                     samples[i] = (sampleVal * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
 
-                if (!isPlaying.get()) return@Thread
+                if (playbackGeneration.get() != myGeneration || !isPlaying.get()) return@Thread
 
                 val minBuf = AudioTrack.getMinBufferSize(
                     SAMPLE_RATE,
@@ -125,26 +148,43 @@ object ExamAlarmPlayer {
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
 
-                activeTrack = track
+                synchronized(trackLock) {
+                    if (playbackGeneration.get() != myGeneration) {
+                        track.release()
+                        return@Thread
+                    }
+                    activeTrack = track
+                }
+
                 track.write(samples, 0, samples.size)
                 track.play()
 
                 val startTime = System.currentTimeMillis()
-                while (isPlaying.get() && System.currentTimeMillis() - startTime < durationMs) {
-                    Thread.sleep(100)
+                while (playbackGeneration.get() == myGeneration &&
+                    isPlaying.get() &&
+                    System.currentTimeMillis() - startTime < durationMs
+                ) {
+                    Thread.sleep(80)
                 }
             } catch (_: InterruptedException) {
             } catch (e: Exception) {
                 e.printStackTrace()
             } finally {
-                isPlaying.set(false)
-                try {
-                    track?.stop()
-                    track?.release()
-                } catch (_: Exception) {
+                if (playbackGeneration.get() == myGeneration) {
+                    isPlaying.set(false)
                 }
-                if (activeTrack === track) {
-                    activeTrack = null
+                synchronized(trackLock) {
+                    try {
+                        if (activeTrack === track) {
+                            track?.stop()
+                            track?.release()
+                            activeTrack = null
+                        }
+                    } catch (_: Exception) {
+                        if (activeTrack === track) {
+                            activeTrack = null
+                        }
+                    }
                 }
             }
         }
@@ -157,7 +197,7 @@ object ExamAlarmPlayer {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
             val currentVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
-            val targetMin = (maxVol * 0.75f).toInt().coerceAtLeast(1)
+            val targetMin = (maxVol * 0.65f).toInt().coerceAtLeast(1)
             if (currentVol < targetMin) {
                 am.setStreamVolume(AudioManager.STREAM_ALARM, targetMin, 0)
             }

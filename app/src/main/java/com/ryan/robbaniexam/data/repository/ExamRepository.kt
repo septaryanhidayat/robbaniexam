@@ -27,16 +27,28 @@ object ExamRepository {
     var firebaseDbUrl: String = "https://robbaniexam-default-rtdb.firebaseio.com"
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .writeTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
     private val sseClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    enum class ExamResolveStatus {
+        FOUND_REMOTE,
+        DIRECT_URL,
+        NOT_FOUND,
+        NETWORK_ERROR
+    }
+
+    data class ExamResolveResult(
+        val session: ExamSession?,
+        val status: ExamResolveStatus
+    )
 
     data class RemoteCommandUpdate(
         val remoteCommand: String = "",
@@ -54,6 +66,8 @@ object ExamRepository {
     class StreamHandle {
         private val cancelled = AtomicBoolean(false)
         @Volatile
+        var isConnected: Boolean = false
+        @Volatile
         var currentCall: Call? = null
         @Volatile
         var workerThread: Thread? = null
@@ -62,6 +76,7 @@ object ExamRepository {
 
         fun stop() {
             cancelled.set(true)
+            isConnected = false
             try {
                 currentCall?.cancel()
             } catch (_: Exception) {
@@ -159,48 +174,76 @@ object ExamRepository {
         input: String,
         onResult: (session: ExamSession, fromFirebase: Boolean) -> Unit
     ) {
+        resolveExamSessionWithStatusAsync(input) { result ->
+            val session = result.session ?: getExamSessionByInput(input)
+            val fromRemote = result.status == ExamResolveStatus.FOUND_REMOTE
+            onResult(session, fromRemote)
+        }
+    }
+
+    fun resolveExamSessionWithStatusAsync(
+        input: String,
+        onResult: (ExamResolveResult) -> Unit
+    ) {
         val cleanInput = input.trim()
         if (cleanInput.startsWith("http://", ignoreCase = true) ||
             cleanInput.startsWith("https://", ignoreCase = true) ||
             cleanInput.contains(".")
         ) {
-            onResult(getExamSessionByInput(cleanInput), false)
+            onResult(ExamResolveResult(getExamSessionByInput(cleanInput), ExamResolveStatus.DIRECT_URL))
             return
         }
 
         val upperCode = cleanInput.uppercase()
         val cached = cachedSessions[upperCode]
         if (cached != null && cached.moodleUrl.isNotEmpty()) {
-            onResult(cached, true)
+            onResult(ExamResolveResult(cached, ExamResolveStatus.FOUND_REMOTE))
             return
         }
 
         Thread {
             var resolved: ExamSession? = null
-            try {
-                val targetUrl = "${normalizedBaseUrl()}/exams/${sanitizeId(upperCode)}.json"
-                val request = Request.Builder().url(targetUrl).get().build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val body = response.body?.string()
-                        if (!body.isNullOrBlank() && body != "null") {
-                            val parsed = gson.fromJson(body, ExamSession::class.java)
-                            if (parsed != null && parsed.moodleUrl.isNotEmpty()) {
-                                registerSession(parsed)
-                                resolved = parsed
+            var status = ExamResolveStatus.NETWORK_ERROR
+            val targetUrl = "${normalizedBaseUrl()}/exams/${sanitizeId(upperCode)}.json"
+
+            for (attempt in 0..1) {
+                try {
+                    val request = Request.Builder().url(targetUrl).get().build()
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val body = response.body?.string()?.trim()
+                            if (body == "null" || body.isNullOrBlank()) {
+                                status = ExamResolveStatus.NOT_FOUND
+                            } else {
+                                val parsed = gson.fromJson(body, ExamSession::class.java)
+                                if (parsed != null && parsed.moodleUrl.isNotEmpty()) {
+                                    registerSession(parsed)
+                                    resolved = parsed
+                                    status = ExamResolveStatus.FOUND_REMOTE
+                                } else {
+                                    status = ExamResolveStatus.NOT_FOUND
+                                }
                             }
+                        } else {
+                            status = ExamResolveStatus.NETWORK_ERROR
                         }
                     }
+                } catch (_: Exception) {
+                    status = ExamResolveStatus.NETWORK_ERROR
                 }
-            } catch (_: Exception) {
+
+                if (status != ExamResolveStatus.NETWORK_ERROR) break
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(450L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
             }
 
             mainHandler.post {
-                if (resolved != null) {
-                    onResult(resolved!!, true)
-                } else {
-                    onResult(getExamSessionByInput(cleanInput), false)
-                }
+                onResult(ExamResolveResult(resolved, status))
             }
         }.start()
     }
@@ -479,6 +522,7 @@ object ExamRepository {
                         val body = response.body
                         Log.d("RobbaniSSE", "Connected HTTP ${response.code} to $streamUrl")
                         if (response.isSuccessful && body != null) {
+                            handle.isConnected = true
                             val source = body.source()
                             var currentEvent = ""
                             while (!handle.isCancelled && !source.exhausted()) {
@@ -511,6 +555,8 @@ object ExamRepository {
                     }
                 } catch (e: Exception) {
                     Log.w("RobbaniSSE", "Stream error: ${e.message}")
+                } finally {
+                    handle.isConnected = false
                 }
 
                 if (!handle.isCancelled) {

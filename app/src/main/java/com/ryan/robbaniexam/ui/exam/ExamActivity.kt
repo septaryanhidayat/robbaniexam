@@ -7,11 +7,13 @@ import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -24,6 +26,8 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 import com.google.gson.Gson
 import com.ryan.robbaniexam.R
@@ -47,7 +51,6 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
 
     private var countDownTimer: CountDownTimer? = null
     private var commandStreamHandle: ExamRepository.StreamHandle? = null
-    private var announcementStreamHandle: ExamRepository.StreamHandle? = null
     private var activeProctorDialog: AlertDialog? = null
     private var isLegalExit: Boolean = false
     private var remainingSeconds: Int = 0
@@ -59,12 +62,12 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
     private var lastShownAnnouncementSignature: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Fast 500ms watchdog catches Back + Recent unpin attempts immediately
+    // Fast 500ms watchdog catches Back + Recent unpin attempts and split-screen while screen is awake
     private val lockWatchdogRunnable = object : Runnable {
         override fun run() {
             if (isLegalExit || isFinishing || isDestroyed) return
 
-            if (!securityManager.isExamLocked) {
+            if (!securityManager.isExamLocked && securityManager.isScreenInteractive()) {
                 securityManager.checkAndEnforceUnpinAttempt(
                     studentName = studentInfo.name,
                     className = studentInfo.className,
@@ -86,57 +89,63 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         }
     }
 
-    // Heartbeat & remote command/announcement fallback poll
+    // Heartbeat & low-overhead fallback poll (uses 1 SSE stream + light periodic announcement poll)
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             if (isLegalExit || isFinishing || isDestroyed) return
             val sid = resolvedStudentId()
             val now = System.currentTimeMillis()
-            val shouldPushHeartbeat = (now - lastHeartbeatPushAt >= 18000L)
+            val shouldPushHeartbeat = (now - lastHeartbeatPushAt >= 30000L)
+            val streamHealthy = commandStreamHandle?.isConnected == true
+            val shouldPollStudent = securityManager.isExamLocked || !streamHealthy
 
-            ExamRepository.fetchStudentRemoteState(sid) { remote ->
-                if (isLegalExit || isFinishing || isDestroyed) return@fetchStudentRemoteState
+            if (shouldPollStudent) {
+                ExamRepository.fetchStudentRemoteState(sid) { remote ->
+                    if (isLegalExit || isFinishing || isDestroyed) return@fetchStudentRemoteState
 
-                var unlockedNow = false
-                if (remote != null) {
-                    val cmd = remote.remoteCommand.trim().uppercase()
-                    val isStatusUnlock = (securityManager.isExamLocked || securityManager.violationCount > 0) &&
-                        remote.status == "SEDANG UJIAN" &&
-                        remote.violationCount == 0
-                    if (cmd.isNotEmpty() || isStatusUnlock) {
-                        unlockedNow = cmd == "UNLOCK" || isStatusUnlock
-                        handleRemoteUpdate(
-                            ExamRepository.RemoteCommandUpdate(
-                                remoteCommand = remote.remoteCommand,
-                                remoteMessage = remote.remoteMessage,
-                                status = remote.status,
-                                violationCount = remote.violationCount,
-                                remoteCommandAt = remote.remoteCommandAt
+                    var unlockedNow = false
+                    if (remote != null) {
+                        val cmd = remote.remoteCommand.trim().uppercase()
+                        val isStatusUnlock = (securityManager.isExamLocked || securityManager.violationCount > 0) &&
+                            remote.status == "SEDANG UJIAN" &&
+                            remote.violationCount == 0
+                        if (cmd.isNotEmpty() || isStatusUnlock) {
+                            unlockedNow = cmd == "UNLOCK" || isStatusUnlock
+                            handleRemoteUpdate(
+                                ExamRepository.RemoteCommandUpdate(
+                                    remoteCommand = remote.remoteCommand,
+                                    remoteMessage = remote.remoteMessage,
+                                    status = remote.status,
+                                    violationCount = remote.violationCount,
+                                    remoteCommandAt = remote.remoteCommandAt
+                                )
                             )
-                        )
+                        }
                     }
-                }
 
-                if (shouldPushHeartbeat && !unlockedNow && !isLegalExit) {
-                    val statusText = when {
-                        securityManager.isExamLocked -> "TERKUNCI"
-                        securityManager.violationCount > 0 -> "PERINGATAN ${securityManager.violationCount}x"
-                        else -> "SEDANG UJIAN"
+                    if (shouldPushHeartbeat && !unlockedNow && !isLegalExit) {
+                        val statusText = when {
+                            securityManager.isExamLocked -> "TERKUNCI"
+                            securityManager.violationCount > 0 -> "PERINGATAN ${securityManager.violationCount}x"
+                            else -> "SEDANG UJIAN"
+                        }
+                        reportStatusToDashboard(statusText, securityManager.violationCount, lastReason)
                     }
-                    reportStatusToDashboard(statusText, securityManager.violationCount, lastReason)
                 }
+            } else if (shouldPushHeartbeat) {
+                val statusText = when {
+                    securityManager.isExamLocked -> "TERKUNCI"
+                    securityManager.violationCount > 0 -> "PERINGATAN ${securityManager.violationCount}x"
+                    else -> "SEDANG UJIAN"
+                }
+                reportStatusToDashboard(statusText, securityManager.violationCount, lastReason)
             }
 
-            if (now - lastAnnouncementPollAt >= 10000L) {
-                lastAnnouncementPollAt = now
-                ExamRepository.fetchBroadcastAnnouncementState { state ->
-                    if (state != null && !isLegalExit && !isFinishing && !isDestroyed) {
-                        handleAnnouncementUpdate(state)
-                    }
-                }
+            if (now - lastAnnouncementPollAt >= 25000L) {
+                pollAnnouncementInternal()
             }
 
-            val nextDelay = if (securityManager.isExamLocked) 2500L else 8000L
+            val nextDelay = if (securityManager.isExamLocked) 3000L else 12000L
             mainHandler.postDelayed(this, nextDelay)
         }
     }
@@ -145,6 +154,12 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         super.onCreate(savedInstanceState)
         binding = ActivityExamBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
+            val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(0, 0, 0, imeInsets.bottom)
+            insets
+        }
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -190,9 +205,9 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
 
         reportStatusToDashboard("SEDANG UJIAN", 0, "Ujian Dimulai")
         startRealtimeCommandStream()
-        startRealtimeAnnouncementStream()
+        pollAnnouncementInternal()
         mainHandler.postDelayed(lockWatchdogRunnable, 1200L)
-        mainHandler.postDelayed(heartbeatRunnable, 2500L)
+        mainHandler.postDelayed(heartbeatRunnable, 3000L)
 
         binding.btnRefreshWeb.setOnClickListener {
             binding.layoutWebError.visibility = View.GONE
@@ -215,6 +230,10 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         binding.btnUnlockAdminPin.setOnClickListener {
             showAdminPinDialog(isExitAction = false)
         }
+
+        binding.btnExitFromLocked.setOnClickListener {
+            showAdminPinDialog(isExitAction = true)
+        }
     }
 
     private fun setupHeaderUi() {
@@ -231,9 +250,13 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         cookieManager.setAcceptThirdPartyCookies(binding.webViewExam, true)
 
         binding.webViewExam.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                databaseEnabled = true
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 setSupportZoom(true)
@@ -241,17 +264,24 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
                 displayZoomControls = false
                 allowFileAccess = false
                 allowContentAccess = false
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(true)
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                userAgentString = "RobbaniExamBrowser/2.0 (Android Anti-Cheat Secure Environment)"
+                // Use real native Chrome WebView User-Agent so LMS, SSO, and WAF verification work cleanly
+                userAgentString = WebSettings.getDefaultUserAgent(context)
             }
 
-            setOnLongClickListener { true }
+            // Block copy/long-press on exam text while still allowing cursor/editing inside input & textarea fields
+            setOnLongClickListener { view ->
+                val hit = (view as? WebView)?.hitTestResult
+                hit?.type != WebView.HitTestResult.EDIT_TEXT_TYPE
+            }
             isHapticFeedbackEnabled = false
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val url = request?.url?.toString() ?: ""
-                    return !(url.startsWith("http://") || url.startsWith("https://"))
+                    return !(url.startsWith("http://") || url.startsWith("https://") || url == "about:blank")
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -263,6 +293,7 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     injectAntiCopyCss(view)
+                    CookieManager.getInstance().flush()
                 }
 
                 override fun onReceivedError(
@@ -273,9 +304,17 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true) {
                         val desc = error?.description?.toString() ?: "Koneksi bermasalah"
+                        if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
                         binding.tvWebErrorDetail.text = "Gagal memuat halaman ($desc). Pastikan koneksi internet stabil lalu coba lagi."
                         binding.layoutWebError.visibility = View.VISIBLE
                     }
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    if (!isFinishing && !isDestroyed) {
+                        binding.webViewExam.reload()
+                    }
+                    return true
                 }
             }
 
@@ -288,6 +327,30 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
                         binding.progressWebView.visibility = View.GONE
                     }
                 }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val ctx = view?.context ?: return false
+                    val tempWebView = WebView(ctx)
+                    tempWebView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                            val targetUrl = request?.url?.toString()
+                            if (!targetUrl.isNullOrBlank() && (targetUrl.startsWith("http://") || targetUrl.startsWith("https://"))) {
+                                binding.webViewExam.loadUrl(targetUrl)
+                            }
+                            tempWebView.destroy()
+                            return true
+                        }
+                    }
+                    transport.webView = tempWebView
+                    resultMsg.sendToTarget()
+                    return true
+                }
             }
 
             val rawUrl = examSession.moodleUrl.ifBlank { "https://elearning.robbani.sch.id" }
@@ -297,9 +360,14 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
     }
 
     private fun injectAntiCopyCss(webView: WebView?) {
-        val css = "* { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; }"
-        val js = "(function() { " +
-            "var parent = document.getElementsByTagName('head').item(0); " +
+        webView?.evaluateJavascript(buildAntiCopyJs(), null)
+    }
+
+    internal fun buildAntiCopyJs(): String {
+        val css = "*:not(input):not(textarea):not(select):not(option):not([contenteditable=\\\"true\\\"]) { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; } " +
+            "input, textarea, select, [contenteditable=\\\"true\\\"] { -webkit-user-select: text !important; user-select: text !important; }"
+        return "(function() { " +
+            "var parent = document.getElementsByTagName('head').item(0) || document.documentElement; " +
             "if (parent && !document.getElementById('robbani-anticopy')) { " +
             "var style = document.createElement('style'); " +
             "style.id = 'robbani-anticopy'; " +
@@ -307,10 +375,14 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
             "style.innerHTML = '$css'; " +
             "parent.appendChild(style); " +
             "} " +
-            "document.oncontextmenu = function() { return false; }; " +
-            "document.onselectstart = function() { return false; }; " +
+            "function isEditable(el) { " +
+            "  if (!el || !el.tagName) return false; " +
+            "  var t = el.tagName.toUpperCase(); " +
+            "  return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable; " +
+            "} " +
+            "document.oncontextmenu = function(e) { return e && isEditable(e.target); }; " +
+            "document.onselectstart = function(e) { return e && isEditable(e.target); }; " +
             "})()"
-        webView?.evaluateJavascript(js, null)
     }
 
     private fun startExamTimer(durationMinutes: Int) {
@@ -373,10 +445,12 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         }
     }
 
-    private fun startRealtimeAnnouncementStream() {
-        announcementStreamHandle?.stop()
-        announcementStreamHandle = ExamRepository.startAnnouncementStream { state ->
-            handleAnnouncementUpdate(state)
+    private fun pollAnnouncementInternal() {
+        lastAnnouncementPollAt = System.currentTimeMillis()
+        ExamRepository.fetchBroadcastAnnouncementState { state ->
+            if (state != null && !isLegalExit && !isFinishing && !isDestroyed) {
+                handleAnnouncementUpdate(state)
+            }
         }
     }
 
@@ -535,7 +609,7 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!isLegalExit && !securityManager.isAdminDialogOpen) {
+        if (!isLegalExit && !securityManager.isAdminDialogOpen && securityManager.isScreenInteractive()) {
             if (!securityManager.isExamLocked) {
                 securityManager.recordViolation(
                     type = ViolationType.APP_SWITCHED,
@@ -551,24 +625,15 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
 
     override fun onPause() {
         super.onPause()
-        if (!isLegalExit && !securityManager.isAdminDialogOpen && !securityManager.isAwaitingLockTaskPrompt()) {
-            securityManager.reorderExamToFront()
-            mainHandler.postDelayed({
-                if (!isLegalExit && !securityManager.isAdminDialogOpen && !securityManager.isAwaitingLockTaskPrompt()) {
-                    securityManager.reorderExamToFront()
-                }
-            }, 180)
-            mainHandler.postDelayed({
-                if (!isLegalExit && !securityManager.isAdminDialogOpen && !securityManager.isAwaitingLockTaskPrompt()) {
-                    securityManager.reorderExamToFront()
-                }
-            }, 450)
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
         }
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isLegalExit && !securityManager.isAdminDialogOpen) {
+        if (!isLegalExit && !securityManager.isAdminDialogOpen && securityManager.isScreenInteractive()) {
             if (!securityManager.isExamLocked) {
                 securityManager.recordViolation(
                     type = ViolationType.APP_SWITCHED,
@@ -586,27 +651,13 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             securityManager.enableImmersiveMode()
-            if (!securityManager.isWithinUnlockGrace()) {
-                securityManager.startLockTaskIfSupported()
-            }
-        } else if (!isLegalExit && !securityManager.isAdminDialogOpen && !securityManager.isWithinUnlockGrace() && !securityManager.isAwaitingLockTaskPrompt()) {
-            securityManager.reorderExamToFront()
-            if (!securityManager.isExamLocked) {
-                securityManager.recordViolation(
-                    type = ViolationType.APP_SWITCHED,
-                    customMessage = "Aplikasi kehilangan fokus layar.",
-                    studentName = studentInfo.name,
-                    className = studentInfo.className,
-                    examCode = examSession.examCode
-                )
-            }
         }
+        // Do NOT penalize or call startActivity() on transient focus changes (keyboard, autofill, WebView select/confirm, or idle screen)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_APP_SWITCH) {
             Toast.makeText(this, "Tombol navigasi dinonaktifkan saat ujian!", Toast.LENGTH_SHORT).show()
-            securityManager.startLockTaskIfSupported()
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -667,17 +718,27 @@ class ExamActivity : AppCompatActivity(), ViolationListener {
         }
 
         dialog.show()
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
+        etPin.requestFocus()
     }
 
     @androidx.annotation.VisibleForTesting
     internal fun securityManagerForTest(): ExamSecurityManager = securityManager
 
+    @androidx.annotation.VisibleForTesting
+    internal fun pollAnnouncementForTest() {
+        pollAnnouncementInternal()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         commandStreamHandle?.stop()
-        announcementStreamHandle?.stop()
         activeProctorDialog?.dismiss()
         ExamAlarmPlayer.stopAlarm()
+        securityManager.cancelPendingReorders()
         countDownTimer?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
     }
