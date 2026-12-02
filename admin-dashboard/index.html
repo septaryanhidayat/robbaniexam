@@ -7,7 +7,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>Robbani Exam • Portal Admin & Pengawas Ujian</title>
-    <link rel="icon" type="image/jpeg" href="img/robbani-logo.jpg?v=2.0.4">
+    <link rel="icon" type="image/jpeg" href="img/robbani-logo.jpg?v=2.0.5">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 
-    <link href="css/style.css?v=2.0.4" rel="stylesheet">
+    <link href="css/style.css?v=2.0.5" rel="stylesheet">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
         <div class="login-card">
             <div class="text-center mb-4">
                 <div class="login-logo-box mx-auto mb-3">
-                    <img src="img/robbani-logo.jpg?v=2.0.4" alt="Robbani Exam" class="brand-logo-img">
+                    <img src="img/robbani-logo.jpg?v=2.0.5" alt="Robbani Exam" class="brand-logo-img">
                 </div>
                 <h2 class="h4 fw-800 mb-1">Portal Admin & Guru</h2>
                 <p class="text-muted small mb-0">Sekolah Islam Terpadu ROBBANI • Robbani Exam</p>
@@ -67,12 +67,12 @@
             <div class="container-fluid px-4 py-3 d-flex flex-wrap align-items-center justify-content-between gap-3">
                 <div class="d-flex align-items-center gap-3">
                     <div class="brand-icon-box">
-                        <img src="img/robbani-logo.jpg?v=2.0.4" alt="Robbani Exam" class="brand-logo-img">
+                        <img src="img/robbani-logo.jpg?v=2.0.5" alt="Robbani Exam" class="brand-logo-img">
                     </div>
                     <div>
                         <div class="d-flex align-items-center gap-2">
                             <h1 class="h5 mb-0 fw-800 text-white tracking-tight">Robbani Exam</h1>
-                            <span class="badge-version">v2.0.4</span>
+                            <span class="badge-version">v2.0.5</span>
                         </div>
                         <p class="mb-0 brand-sub" id="topbarUserSubtitle">Sekolah Islam Terpadu ROBBANI</p>
                     </div>
@@ -108,9 +108,13 @@
 
             <!-- Role Navigation Bar -->
             <div class="container-fluid px-4 pb-2 d-flex align-items-center justify-content-between flex-wrap gap-2">
-                <div class="d-flex gap-2">
+                <div class="d-flex flex-wrap gap-2">
                     <button id="navTabMonitoring" class="nav-pill-btn active" onclick="switchTab('monitoring')">
                         <i class="fas fa-desktop me-1"></i> Monitoring &amp; Ujian
+                    </button>
+                    <button id="navTabLogs" class="nav-pill-btn" onclick="switchTab('logs')">
+                        <i class="fas fa-clock-rotate-left me-1"></i> Log Activity
+                        <span id="badgeLogCount" class="badge bg-info text-dark rounded-pill ms-1">0</span>
                     </button>
                     <button id="navTabAccess" class="nav-pill-btn d-none" onclick="switchTab('access')">
                         <i class="fas fa-users-gear me-1"></i> Kelola Kelas &amp; Guru
@@ -252,6 +256,7 @@
                                 <th>Peserta</th>
                                 <th>Kelas</th>
                                 <th>Kode</th>
+                                <th>Masuk &amp; Durasi</th>
                                 <th>Status</th>
                                 <th class="text-center">Pelanggaran</th>
                                 <th>Catatan Terakhir</th>
@@ -265,7 +270,107 @@
             </section>
         </main>
 
-        <!-- TAB 2: ADMIN-ONLY KELOLA KELAS & GURU -->
+        <!-- TAB 2: LOG ACTIVITY (ADMIN, GURU & USER/SISWA) -->
+        <main id="panelActivityLogs" class="container-fluid px-4 py-4 main-wrapper d-none">
+            <section class="row g-3 mb-4">
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="kpi-icon kpi-blue"><i class="fas fa-clipboard-list"></i></div>
+                        <div>
+                            <span class="kpi-label">Total Log Tercatat</span>
+                            <h2 class="kpi-value" id="statLogsTotal">0</h2>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="kpi-icon kpi-red"><i class="fas fa-user-shield"></i></div>
+                        <div>
+                            <span class="kpi-label">Aktivitas Admin</span>
+                            <h2 class="kpi-value" id="statLogsAdmin">0</h2>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="kpi-icon kpi-amber"><i class="fas fa-chalkboard-user"></i></div>
+                        <div>
+                            <span class="kpi-label">Aktivitas Guru</span>
+                            <h2 class="kpi-value" id="statLogsTeacher">0</h2>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="kpi-icon kpi-teal"><i class="fas fa-user-graduate"></i></div>
+                        <div>
+                            <span class="kpi-label">Aktivitas Siswa</span>
+                            <h2 class="kpi-value" id="statLogsStudent">0</h2>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="panel-card p-4">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
+                    <div>
+                        <h2 class="h5 fw-800 mb-0">
+                            <i class="fas fa-clock-rotate-left text-primary me-2"></i>Log Activity Sistem (User, Guru &amp; Admin)
+                        </h2>
+                        <p class="text-muted small mb-0" id="logScopeSubtitle">Jejak audit real-time aktivitas login, pengelolaan ujian, kontrol pengawas, dan peserta ujian</p>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                        <div class="input-group input-group-sm" style="width: 220px;">
+                            <span class="input-group-text bg-white border-end-0"><i class="fas fa-search text-muted"></i></span>
+                            <input type="text" id="searchActivityLog" class="form-control border-start-0" placeholder="Cari aktor / kelas / aktivitas...">
+                        </div>
+
+                        <select id="filterLogRole" class="form-select form-select-sm" style="width: 145px;" aria-label="Filter Peran">
+                            <option value="ALL">Semua Peran</option>
+                            <option value="ADMIN">Admin</option>
+                            <option value="TEACHER">Guru</option>
+                            <option value="STUDENT">Siswa / User</option>
+                            <option value="SYSTEM">Keamanan Login</option>
+                        </select>
+
+                        <select id="filterLogCategory" class="form-select form-select-sm" style="width: 170px;" aria-label="Filter Kategori">
+                            <option value="ALL">Semua Aktivitas</option>
+                            <option value="STUDENT">Ujian Siswa</option>
+                            <option value="SUPERVISION">Kontrol Pengawas</option>
+                            <option value="EXAM">Kelola Sesi Ujian</option>
+                            <option value="AUTH">Login &amp; Keluar</option>
+                            <option value="SYSTEM">Kelas, Guru &amp; Server</option>
+                        </select>
+
+                        <button class="btn btn-sm btn-success rounded-pill px-3" onclick="exportActivityLogsToCsv()">
+                            <i class="fas fa-file-csv me-1"></i> Ekspor Log CSV
+                        </button>
+
+                        <button id="btnClearActivityLogs" class="btn btn-sm btn-outline-danger rounded-pill px-3 d-none" onclick="clearActivityLogs()">
+                            <i class="fas fa-trash-can me-1"></i> Bersihkan Log
+                        </button>
+                    </div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-modern align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>Tanggal &amp; Waktu</th>
+                                <th>Peran &amp; Aktor</th>
+                                <th>Aktivitas</th>
+                                <th>Kelas / Kode</th>
+                                <th>Detail Keterangan</th>
+                            </tr>
+                        </thead>
+                        <tbody id="activityLogsTableBody"></tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+
+        <!-- TAB 3: ADMIN-ONLY KELOLA KELAS & GURU -->
         <main id="panelAccessControl" class="container-fluid px-4 py-4 main-wrapper d-none">
             <div class="row g-4">
                 <!-- Master Kelas -->
@@ -445,7 +550,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <div class="modal-body">
-                    <img src="img/robbani-logo.jpg?v=2.0.4" alt="Robbani Exam" class="qr-card-logo mb-2">
+                    <img src="img/robbani-logo.jpg?v=2.0.5" alt="Robbani Exam" class="qr-card-logo mb-2">
                     <div><span class="badge bg-primary-subtle text-primary rounded-pill px-3 py-1 mb-2 fw-semibold">KARTU AKSES UJIAN SISWA</span></div>
                     <h5 class="fw-800 text-dark mb-1" id="qrModalTitle">Ujian Online Robbani</h5>
                     <p class="text-muted small">Scan QR Code ini di aplikasi Robbani Exam atau ketik kode ujian di bawah</p>
@@ -519,6 +624,6 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="js/app.js?v=2.0.4"></script>
+    <script src="js/app.js?v=2.0.5"></script>
 </body>
 </html>

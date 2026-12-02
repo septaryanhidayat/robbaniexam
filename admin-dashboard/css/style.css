@@ -306,6 +306,36 @@ body {
 .status-warning { background: #fffbeb; color: #b45309; }
 .status-locked { background: #fef2f2; color: #b91c1c; }
 .status-finished { background: #f1f5f9; color: #475569; }
+.status-info { background: #eff6ff; color: #1d4ed8; }
+
+.role-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+}
+.role-admin { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.role-teacher { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+.role-student { background: #f0fdfa; color: #0f766e; border: 1px solid #99f6e4; }
+.role-system { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+
+.entry-duration-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #0f766e;
+    background: #f0fdfa;
+    border: 1px solid #ccfbf1;
+    border-radius: 999px;
+    padding: 0.16rem 0.55rem;
+}
 
 /* Form & Modal Controls */
 .modal-modern {

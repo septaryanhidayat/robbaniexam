@@ -34,6 +34,9 @@ document.addEventListener("DOMContentLoaded", function () {
     let classesMap = {};
     let teachersMap = {};
     let studentsStatusMap = {};
+    let studentEntryMetaMap = {};
+    let activityLogsMap = {};
+    let activityLogsLoaded = false;
     let alertedViolationsMap = {};
     let adminPasswordSetting = "robbani2026";
     let currentUser = null;
@@ -43,6 +46,44 @@ document.addEventListener("DOMContentLoaded", function () {
 
     let alarmMuted = localStorage.getItem("robbani_alarm_muted") === "true";
     let currentQrExamCode = "";
+
+    const ACTION_META = {
+        LOGIN: { label: "Login Dashboard", cls: "status-active" },
+        LOGIN_FAILED: { label: "Login Gagal", cls: "status-locked" },
+        LOGOUT: { label: "Keluar Dashboard", cls: "status-finished" },
+        CREATE_EXAM: { label: "Buat Ujian", cls: "status-info" },
+        EDIT_EXAM: { label: "Edit Ujian", cls: "status-warning" },
+        DELETE_EXAM: { label: "Hapus Ujian", cls: "status-locked" },
+        UNLOCK_STUDENT: { label: "Buka Kunci", cls: "status-info" },
+        UNLOCK_ALL: { label: "Buka Kunci Masal", cls: "status-info" },
+        SEND_MESSAGE: { label: "Kirim Pesan", cls: "status-info" },
+        MASS_MESSAGE: { label: "Pesan Masal", cls: "status-info" },
+        FORCE_FINISH: { label: "Akhiri Paksa", cls: "status-warning" },
+        FORCE_FINISH_ALL: { label: "Akhiri Masal", cls: "status-locked" },
+        REMOVE_STUDENT: { label: "Hapus Peserta", cls: "status-finished" },
+        CLEAR_FINISHED: { label: "Bersihkan Selesai", cls: "status-finished" },
+        PUBLISH_BROADCAST: { label: "Siarkan Pengumuman", cls: "status-info" },
+        CLEAR_BROADCAST: { label: "Hapus Pengumuman", cls: "status-finished" },
+        ADD_CLASS: { label: "Tambah Kelas", cls: "status-active" },
+        DELETE_CLASS: { label: "Hapus Kelas", cls: "status-locked" },
+        ADD_TEACHER: { label: "Tambah Guru", cls: "status-active" },
+        EDIT_TEACHER: { label: "Edit Guru", cls: "status-warning" },
+        DELETE_TEACHER: { label: "Hapus Guru", cls: "status-locked" },
+        UPDATE_SERVER_CONFIG: { label: "Ubah Konfigurasi Server", cls: "status-warning" },
+        EXPORT_CSV: { label: "Ekspor Laporan", cls: "status-finished" },
+        CLEAR_LOGS: { label: "Bersihkan Log", cls: "status-warning" },
+        STUDENT_JOIN: { label: "Siswa Masuk Ujian", cls: "status-active" },
+        STUDENT_VIOLATION: { label: "Pelanggaran Siswa", cls: "status-warning" },
+        STUDENT_LOCKED: { label: "Layar Siswa Terkunci", cls: "status-locked" },
+        STUDENT_FINISH: { label: "Siswa Selesai Ujian", cls: "status-finished" }
+    };
+
+    const ROLE_BADGE_META = {
+        ADMIN: { label: "ADMIN", cls: "role-admin", icon: "fa-user-shield" },
+        TEACHER: { label: "GURU", cls: "role-teacher", icon: "fa-chalkboard-user" },
+        STUDENT: { label: "SISWA", cls: "role-student", icon: "fa-user-graduate" },
+        SYSTEM: { label: "SISTEM", cls: "role-system", icon: "fa-shield-halved" }
+    };
 
     function escapeHtml(str) {
         return String(str || "")
@@ -55,6 +96,127 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function sanitizeKey(str) {
         return String(str || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+    }
+
+    function formatDateId(ms) {
+        if (!ms || ms <= 0) return "-";
+        return new Date(ms).toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" });
+    }
+
+    function formatTimeId(ms) {
+        if (!ms || ms <= 0) return "-";
+        return new Date(ms).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function formatDurationClock(seconds) {
+        if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return "-";
+        const sNum = Math.max(0, Math.floor(seconds));
+        const h = Math.floor(sNum / 3600);
+        const m = Math.floor((sNum % 3600) / 60);
+        const s = sNum % 60;
+        return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function makeChronoLogKey(ts, suffix) {
+        const padded = String(Math.max(0, Math.floor(ts))).padStart(13, "0");
+        return `T_${padded}_${suffix}`;
+    }
+
+    function computeStudentTiming(s) {
+        const fbKey = s._fbKey || s.studentId || "";
+        const exam = examsMap[s.examCode];
+        const meta = studentEntryMetaMap[fbKey];
+        const sameExamMeta = meta && meta.examCode === s.examCode ? meta : null;
+        const durationMin = parseInt(exam?.durationMinutes || sameExamMeta?.durationMinutes || 0) || 0;
+        const totalDurationSec = durationMin > 0 ? durationMin * 60 : 0;
+        const remSec = parseInt(s.remainingSeconds);
+        const lastUpd = parseInt(s.lastUpdated) || 0;
+        const st = String(s.status || "").toUpperCase();
+
+        let elapsedFromTimer = null;
+        if (totalDurationSec > 0 && Number.isFinite(remSec) && remSec >= 0 && remSec <= totalDurationSec) {
+            elapsedFromTimer = totalDurationSec - remSec;
+        }
+
+        let startedAt = 0;
+        if (sameExamMeta && parseInt(sameExamMeta.startedAt) > 0) {
+            startedAt = parseInt(sameExamMeta.startedAt);
+            if (elapsedFromTimer !== null && lastUpd > 0) {
+                const calcStart = lastUpd - elapsedFromTimer * 1000;
+                if (Math.abs(calcStart - startedAt) > 120000) {
+                    startedAt = calcStart;
+                }
+            }
+        } else if (elapsedFromTimer !== null && lastUpd > 0) {
+            startedAt = lastUpd - elapsedFromTimer * 1000;
+        } else if (lastUpd > 0) {
+            startedAt = lastUpd;
+        }
+
+        let elapsedSeconds = null;
+        if (elapsedFromTimer !== null) {
+            elapsedSeconds = elapsedFromTimer;
+            if (st !== "SELESAI" && lastUpd > 0) {
+                const ageSec = Math.floor((Date.now() - lastUpd) / 1000);
+                if (ageSec > 0 && ageSec <= 90) {
+                    elapsedSeconds = Math.min(totalDurationSec || (elapsedFromTimer + 90), elapsedFromTimer + ageSec);
+                }
+            }
+        } else if (startedAt > 0 && lastUpd >= startedAt) {
+            elapsedSeconds = Math.floor((lastUpd - startedAt) / 1000);
+        }
+
+        const startedBucket = startedAt > 0 ? Math.floor(startedAt / 120000) * 120000 : 0;
+        return {
+            startedAt,
+            startedBucket,
+            elapsedSeconds,
+            durationMinutes: durationMin,
+            totalDurationSec,
+            lastUpdated: lastUpd
+        };
+    }
+
+    function logActivity({
+        action,
+        category = "SYSTEM",
+        targetName = "",
+        className = "",
+        examCode = "",
+        details = "",
+        severity = "info",
+        actorRole,
+        actorName,
+        actorUsername,
+        timestamp,
+        deterministicKey
+    }) {
+        if (!fbDb) return;
+        const ts = parseInt(timestamp) || Date.now();
+        const role = actorRole || currentUser?.role || "SYSTEM";
+        const name = actorName || currentUser?.name || "Sistem";
+        const username = actorUsername !== undefined ? actorUsername : (currentUser?.username || "");
+        const key = deterministicKey || makeChronoLogKey(ts, Math.random().toString(36).slice(2, 7).toUpperCase());
+
+        if (deterministicKey && activityLogsMap[deterministicKey]) return;
+
+        const entry = {
+            id: key,
+            timestamp: ts,
+            actorRole: role,
+            actorName: String(name || "-"),
+            actorUsername: String(username || ""),
+            action: String(action || "ACTIVITY"),
+            category: String(category || "SYSTEM"),
+            className: String(className || ""),
+            examCode: String(examCode || ""),
+            targetName: String(targetName || ""),
+            details: String(details || "-"),
+            severity: String(severity || "info")
+        };
+
+        activityLogsMap[key] = entry;
+        fbDb.ref(`activityLogs/${key}`).set(entry);
     }
 
     function showCenterSwal({ title, html = "", text = "", icon = "success", timer = 2200, showConfirmButton = true, confirmButtonText = "Tutup" }) {
@@ -202,9 +364,29 @@ document.addEventListener("DOMContentLoaded", function () {
                     }
                 });
                 studentsStatusMap = normalized;
+                syncStudentTelemetryAndLogs();
                 checkViolationsAndTriggerAlerts();
                 refreshClassFilterOptions();
                 updateAllUI();
+            });
+
+            fbDb.ref("studentEntryMeta").on("value", (snapshot) => {
+                studentEntryMetaMap = snapshot.val() || {};
+                updateAllUI();
+            });
+
+            fbDb.ref("activityLogs").limitToLast(600).on("value", (snapshot) => {
+                const raw = snapshot.val() || {};
+                const nextMap = {};
+                Object.entries(raw).forEach(([k, v]) => {
+                    if (v && typeof v === "object") {
+                        nextMap[k] = { ...v, id: v.id || k };
+                    }
+                });
+                activityLogsMap = nextMap;
+                activityLogsLoaded = true;
+                syncStudentTelemetryAndLogs();
+                renderActivityLogs();
             });
 
             fbDb.ref("exams").on("value", (snapshot) => {
@@ -212,6 +394,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (remoteExams && typeof remoteExams === "object") {
                     examsMap = remoteExams;
                     saveExamsLocal();
+                    syncStudentTelemetryAndLogs();
                     refreshClassFilterOptions();
                     updateAllUI();
                 }
@@ -275,6 +458,14 @@ document.addEventListener("DOMContentLoaded", function () {
         document.getElementById("navTabAccess").classList.toggle("d-none", !isAdmin);
         document.getElementById("btnServerConfig").classList.toggle("d-none", !isAdmin);
         document.getElementById("broadcastSection").classList.toggle("d-none", !isAdmin);
+        document.getElementById("btnClearActivityLogs")?.classList.toggle("d-none", !isAdmin);
+
+        const logScopeSub = document.getElementById("logScopeSubtitle");
+        if (logScopeSub) {
+            logScopeSub.innerText = isAdmin
+                ? "Jejak audit penuh: aktivitas Login, Admin, Guru, dan seluruh Siswa secara real-time"
+                : "Jejak audit terisolasi: aktivitas Anda dan peserta ujian di kelas akses Anda";
+        }
 
         const sub = document.getElementById("topbarUserSubtitle");
         const banner = document.getElementById("allowedClassesBanner");
@@ -287,28 +478,35 @@ document.addEventListener("DOMContentLoaded", function () {
             banner.innerText = `Akses Kelas Anda: ${clsList.length > 0 ? clsList.join(", ") : "Belum ada kelas ditugaskan"}`;
         }
 
-        if (!isAdmin) switchTab("monitoring");
+        if (!isAdmin) {
+            const acc = document.getElementById("panelAccessControl");
+            if (acc && !acc.classList.contains("d-none")) switchTab("monitoring");
+        }
+        syncStudentTelemetryAndLogs();
         refreshClassFilterOptions();
         updateAllUI();
     }
 
     window.switchTab = function (tab) {
         const mon = document.getElementById("panelMonitoring");
+        const logs = document.getElementById("panelActivityLogs");
         const acc = document.getElementById("panelAccessControl");
         const btnMon = document.getElementById("navTabMonitoring");
+        const btnLogs = document.getElementById("navTabLogs");
         const btnAcc = document.getElementById("navTabAccess");
 
-        if (tab === "access" && currentUser?.role === "ADMIN") {
-            mon.classList.add("d-none");
-            acc.classList.remove("d-none");
-            btnMon.classList.remove("active");
-            btnAcc.classList.add("active");
-        } else {
-            acc.classList.add("d-none");
-            mon.classList.remove("d-none");
-            btnAcc.classList.remove("active");
-            btnMon.classList.add("active");
-        }
+        const targetTab = (tab === "access" && currentUser?.role !== "ADMIN") ? "monitoring" : tab;
+        activeTabName = targetTab;
+
+        mon?.classList.toggle("d-none", targetTab !== "monitoring");
+        logs?.classList.toggle("d-none", targetTab !== "logs");
+        acc?.classList.toggle("d-none", targetTab !== "access");
+
+        btnMon?.classList.toggle("active", targetTab === "monitoring");
+        btnLogs?.classList.toggle("active", targetTab === "logs");
+        btnAcc?.classList.toggle("active", targetTab === "access");
+
+        if (targetTab === "logs") renderActivityLogs();
     };
 
     document.getElementById("formLogin")?.addEventListener("submit", function (e) {
@@ -319,6 +517,13 @@ document.addEventListener("DOMContentLoaded", function () {
         if (u.toLowerCase() === "admin" && p === adminPasswordSetting) {
             currentUser = { id: "ADMIN", role: "ADMIN", username: "admin", name: "Super Admin" };
             localStorage.setItem("robbani_auth_session", JSON.stringify(currentUser));
+            logActivity({
+                action: "LOGIN",
+                category: "AUTH",
+                targetName: "Dashboard Admin",
+                details: "Super Admin masuk ke Portal Pengawas & Admin",
+                severity: "success"
+            });
             applyRoleUI();
             return;
         }
@@ -339,8 +544,26 @@ document.addEventListener("DOMContentLoaded", function () {
                 assignedClasses: Array.isArray(t.assignedClasses) ? t.assignedClasses : []
             };
             localStorage.setItem("robbani_auth_session", JSON.stringify(currentUser));
+            logActivity({
+                action: "LOGIN",
+                category: "AUTH",
+                className: currentUser.assignedClasses.join(", "),
+                targetName: "Dashboard Guru",
+                details: `Guru ${t.name} (@${t.username}) masuk • Akses kelas: ${currentUser.assignedClasses.join(", ") || "-"}`,
+                severity: "success"
+            });
             applyRoleUI();
         } else {
+            logActivity({
+                action: "LOGIN_FAILED",
+                category: "AUTH",
+                actorRole: "SYSTEM",
+                actorName: "Keamanan Login",
+                actorUsername: u || "-",
+                targetName: u || "-",
+                details: `Percobaan login gagal untuk username "${u || "-"}"`,
+                severity: "danger"
+            });
             showCenterSwal({
                 title: "Login Gagal",
                 text: "Username atau password salah, atau akun guru belum aktif.",
@@ -351,6 +574,15 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 
     window.logoutDashboard = function () {
+        if (currentUser) {
+            logActivity({
+                action: "LOGOUT",
+                category: "AUTH",
+                targetName: "Dashboard",
+                details: `${currentUser.name} (${currentUser.role === "ADMIN" ? "Admin" : currentUser.username}) keluar dari dashboard`,
+                severity: "info"
+            });
+        }
         currentUser = null;
         localStorage.removeItem("robbani_auth_session");
         document.getElementById("formLogin")?.reset();
@@ -369,6 +601,14 @@ document.addEventListener("DOMContentLoaded", function () {
         const obj = { id: cid, name, level, createdAt: Date.now() };
         classesMap[cid] = obj;
         fbDb.ref(`classes/${cid}`).set(obj);
+        logActivity({
+            action: "ADD_CLASS",
+            category: "SYSTEM",
+            className: name,
+            targetName: name,
+            details: `Menambahkan kelas ${name} (${level}) ke daftar kelas sekolah`,
+            severity: "success"
+        });
         document.getElementById("newClassName").value = "";
         showCenterSwal({ title: "Kelas Ditambahkan", text: `Kelas ${name} (${level}) siap digunakan.`, icon: "success", timer: 1800 });
     });
@@ -389,6 +629,14 @@ document.addEventListener("DOMContentLoaded", function () {
             if (res.isConfirmed) {
                 delete classesMap[cid];
                 fbDb.ref(`classes/${cid}`).remove();
+                logActivity({
+                    action: "DELETE_CLASS",
+                    category: "SYSTEM",
+                    className,
+                    targetName: className,
+                    details: `Menghapus kelas ${className} dari daftar master`,
+                    severity: "danger"
+                });
             }
         });
     };
@@ -462,6 +710,14 @@ document.addEventListener("DOMContentLoaded", function () {
         const obj = { id: tid, name, username, password, assignedClasses, active: true, createdAt: Date.now() };
         teachersMap[tid] = obj;
         fbDb.ref(`teachers/${tid}`).set(obj);
+        logActivity({
+            action: existingId ? "EDIT_TEACHER" : "ADD_TEACHER",
+            category: "SYSTEM",
+            className: assignedClasses.join(", "),
+            targetName: name,
+            details: `${existingId ? "Memperbarui" : "Menambahkan"} akun guru ${name} (@${username}) • Kelas: ${assignedClasses.join(", ") || "-"}`,
+            severity: existingId ? "warning" : "success"
+        });
 
         const modal = bootstrap.Modal.getInstance(document.getElementById("modalTeacher"));
         if (modal) modal.hide();
@@ -486,8 +742,17 @@ document.addEventListener("DOMContentLoaded", function () {
             customClass: { popup: "robbani-swal-wide" }
         }).then(res => {
             if (res.isConfirmed) {
+                const deletedTeacher = teachersMap[tid];
                 delete teachersMap[tid];
                 fbDb.ref(`teachers/${tid}`).remove();
+                logActivity({
+                    action: "DELETE_TEACHER",
+                    category: "SYSTEM",
+                    className: Array.isArray(deletedTeacher?.assignedClasses) ? deletedTeacher.assignedClasses.join(", ") : "",
+                    targetName: name,
+                    details: `Menghapus akun guru ${name}${deletedTeacher?.username ? ` (@${deletedTeacher.username})` : ""}`,
+                    severity: "danger"
+                });
             }
         });
     };
@@ -531,6 +796,289 @@ document.addEventListener("DOMContentLoaded", function () {
     function saveExamsLocal() {
         localStorage.setItem("robbani_exams", JSON.stringify(Object.values(examsMap)));
     }
+
+    function syncStudentTelemetryAndLogs() {
+        if (!currentUser || !fbDb || !activityLogsLoaded) return;
+
+        getVisibleStudents().forEach(s => {
+            const fbKey = s._fbKey || s.studentId;
+            if (!fbKey) return;
+            const name = s.studentName || s.name || "Siswa";
+            const cls = s.className || "";
+            const code = s.examCode || "";
+            const st = String(s.status || "SEDANG UJIAN").toUpperCase();
+            const vCount = parseInt(s.violationCount) || 0;
+            const timing = computeStudentTiming(s);
+
+            if (timing.startedAt > 0) {
+                const prevMeta = studentEntryMetaMap[fbKey];
+                const metaChanged = !prevMeta ||
+                    prevMeta.examCode !== code ||
+                    (timing.durationMinutes > 0 && prevMeta.durationMinutes !== timing.durationMinutes) ||
+                    Math.abs((parseInt(prevMeta.startedAt) || 0) - timing.startedAt) > 120000;
+
+                if (metaChanged) {
+                    const metaObj = {
+                        startedAt: timing.startedAt,
+                        examCode: code,
+                        durationMinutes: timing.durationMinutes || prevMeta?.durationMinutes || 0,
+                        lastUpdated: timing.lastUpdated || Date.now()
+                    };
+                    studentEntryMetaMap[fbKey] = metaObj;
+                    fbDb.ref(`studentEntryMeta/${fbKey}`).set(metaObj);
+                }
+
+                const joinKey = makeChronoLogKey(timing.startedBucket, `JOIN_${sanitizeKey(fbKey)}_${sanitizeKey(code || "NONE")}`);
+                if (!activityLogsMap[joinKey]) {
+                    logActivity({
+                        action: "STUDENT_JOIN",
+                        category: "STUDENT",
+                        actorRole: "STUDENT",
+                        actorName: name,
+                        actorUsername: s.nis || fbKey,
+                        className: cls,
+                        examCode: code,
+                        targetName: code || "Sesi Ujian",
+                        details: `Masuk aplikasi ujian${code ? ` (Kode: ${code})` : ""}${s.nis ? ` • NIS: ${s.nis}` : ""}`,
+                        severity: "info",
+                        timestamp: timing.startedAt,
+                        deterministicKey: joinKey
+                    });
+                }
+            }
+
+            const vLogs = Array.isArray(s.violationLogs) ? s.violationLogs : [];
+            vLogs.forEach(v => {
+                const vTs = parseInt(v?.timestamp) || 0;
+                if (vTs <= 0) return;
+                const vioKey = makeChronoLogKey(vTs, `VIO_${sanitizeKey(fbKey)}`);
+                if (!activityLogsMap[vioKey]) {
+                    logActivity({
+                        action: "STUDENT_VIOLATION",
+                        category: "STUDENT",
+                        actorRole: "STUDENT",
+                        actorName: name,
+                        actorUsername: s.nis || fbKey,
+                        className: cls,
+                        examCode: code,
+                        targetName: v.violationType || "Pelanggaran",
+                        details: `${v.violationType || "Pelanggaran"}: ${v.details || "-"}`,
+                        severity: "warning",
+                        timestamp: vTs,
+                        deterministicKey: vioKey
+                    });
+                }
+            });
+
+            if (st === "TERKUNCI" && timing.startedBucket > 0) {
+                const lockKey = makeChronoLogKey(timing.startedBucket + vCount, `LOCK_${sanitizeKey(fbKey)}_${sanitizeKey(code || "NONE")}_${vCount}`);
+                if (!activityLogsMap[lockKey]) {
+                    logActivity({
+                        action: "STUDENT_LOCKED",
+                        category: "STUDENT",
+                        actorRole: "STUDENT",
+                        actorName: name,
+                        actorUsername: s.nis || fbKey,
+                        className: cls,
+                        examCode: code,
+                        targetName: name,
+                        details: `Layar siswa terkunci (${vCount}x pelanggaran) • ${s.lastViolationReason || "Batas pelanggaran terlampaui"}`,
+                        severity: "danger",
+                        timestamp: timing.lastUpdated || Date.now(),
+                        deterministicKey: lockKey
+                    });
+                }
+            }
+
+            if (st === "SELESAI" && timing.startedBucket > 0) {
+                const finKey = makeChronoLogKey(timing.startedBucket + 900, `FIN_${sanitizeKey(fbKey)}_${sanitizeKey(code || "NONE")}`);
+                if (!activityLogsMap[finKey]) {
+                    const durText = timing.elapsedSeconds !== null ? ` • Durasi di aplikasi: ${formatDurationClock(timing.elapsedSeconds)}` : "";
+                    logActivity({
+                        action: "STUDENT_FINISH",
+                        category: "STUDENT",
+                        actorRole: "STUDENT",
+                        actorName: name,
+                        actorUsername: s.nis || fbKey,
+                        className: cls,
+                        examCode: code,
+                        targetName: name,
+                        details: `${s.lastViolationReason || "Selesai ujian"}${durText}`,
+                        severity: "success",
+                        timestamp: timing.lastUpdated || Date.now(),
+                        deterministicKey: finKey
+                    });
+                }
+            }
+        });
+    }
+
+    function getVisibleActivityLogs() {
+        const list = Object.values(activityLogsMap);
+        if (!currentUser) return [];
+        const scoped = currentUser.role === "ADMIN"
+            ? list
+            : list.filter(log => {
+                if (log.actorRole === "STUDENT") return isClassAllowed(log.className);
+                if (log.actorRole === "TEACHER" && log.actorUsername === currentUser.username) return true;
+                return false;
+            });
+        return scoped.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    }
+
+    function getFilteredActivityLogs() {
+        const roleFilter = document.getElementById("filterLogRole")?.value || "ALL";
+        const catFilter = document.getElementById("filterLogCategory")?.value || "ALL";
+        const query = (document.getElementById("searchActivityLog")?.value || "").trim().toLowerCase();
+
+        return getVisibleActivityLogs().filter(log => {
+            if (roleFilter !== "ALL" && log.actorRole !== roleFilter) return false;
+            if (catFilter !== "ALL" && log.category !== catFilter) return false;
+            if (query) {
+                const meta = ACTION_META[log.action]?.label || log.action || "";
+                const hay = `${log.actorName || ""} ${log.actorUsername || ""} ${log.className || ""} ${log.examCode || ""} ${log.targetName || ""} ${meta} ${log.details || ""}`.toLowerCase();
+                if (!hay.includes(query)) return false;
+            }
+            return true;
+        });
+    }
+
+    function renderActivityLogs() {
+        const visible = getVisibleActivityLogs();
+        const badge = document.getElementById("badgeLogCount");
+        if (badge) badge.innerText = visible.length;
+
+        const statTotal = document.getElementById("statLogsTotal");
+        const statAdmin = document.getElementById("statLogsAdmin");
+        const statTeacher = document.getElementById("statLogsTeacher");
+        const statStudent = document.getElementById("statLogsStudent");
+        if (statTotal) statTotal.innerText = visible.length;
+        if (statAdmin) statAdmin.innerText = visible.filter(l => l.actorRole === "ADMIN").length;
+        if (statTeacher) statTeacher.innerText = visible.filter(l => l.actorRole === "TEACHER").length;
+        if (statStudent) statStudent.innerText = visible.filter(l => l.actorRole === "STUDENT").length;
+
+        const tbody = document.getElementById("activityLogsTableBody");
+        if (!tbody) return;
+
+        const filtered = getFilteredActivityLogs();
+        if (filtered.length === 0) {
+            tbody.innerHTML = `
+                <tr>
+                    <td colspan="5" class="text-center py-5 text-muted">
+                        <i class="fas fa-clock-rotate-left fa-2x mb-2 opacity-50 d-block"></i>
+                        Belum ada catatan aktivitas yang sesuai dengan filter saat ini.
+                    </td>
+                </tr>`;
+            return;
+        }
+
+        tbody.innerHTML = filtered.slice(0, 300).map(log => {
+            const roleMeta = ROLE_BADGE_META[log.actorRole] || ROLE_BADGE_META.SYSTEM;
+            const actionMeta = ACTION_META[log.action] || { label: log.action || "Aktivitas", cls: "status-info" };
+            const dateStr = formatDateId(log.timestamp);
+            const timeStr = formatTimeId(log.timestamp);
+            const subActor = log.actorUsername ? `@${log.actorUsername}` : (log.actorRole || "");
+
+            return `
+                <tr>
+                    <td class="text-nowrap">
+                        <div class="fw-bold text-dark small">${escapeHtml(dateStr)}</div>
+                        <div class="font-mono text-primary fw-semibold" style="font-size:0.75rem;">${escapeHtml(timeStr)}</div>
+                    </td>
+                    <td>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="role-pill ${roleMeta.cls}">
+                                <i class="fas ${roleMeta.icon}"></i> ${roleMeta.label}
+                            </span>
+                            <div>
+                                <div class="fw-bold text-dark small">${escapeHtml(log.actorName || "-")}</div>
+                                <div class="text-muted" style="font-size:0.72rem;">${escapeHtml(subActor)}</div>
+                            </div>
+                        </div>
+                    </td>
+                    <td><span class="status-pill ${actionMeta.cls}">${escapeHtml(actionMeta.label)}</span></td>
+                    <td>
+                        ${log.className ? `<span class="badge bg-light text-dark border fw-semibold me-1">${escapeHtml(log.className)}</span>` : ""}
+                        ${log.examCode ? `<span class="font-mono small fw-bold text-primary">${escapeHtml(log.examCode)}</span>` : (!log.className ? `<span class="text-muted small">-</span>` : "")}
+                    </td>
+                    <td>
+                        <div class="small text-dark">${escapeHtml(log.details || "-")}</div>
+                        ${log.targetName && log.targetName !== log.actorName ? `<div class="text-muted" style="font-size:0.72rem;">Target: ${escapeHtml(log.targetName)}</div>` : ""}
+                    </td>
+                </tr>`;
+        }).join("");
+    }
+
+    window.exportActivityLogsToCsv = function () {
+        const rowsData = getFilteredActivityLogs();
+        if (rowsData.length === 0) {
+            showCenterSwal({ title: "Belum Ada Log", text: "Belum ada log aktivitas yang dapat diekspor.", icon: "info", timer: 2200 });
+            return;
+        }
+        const headers = ["Tanggal", "Waktu", "Peran", "Nama Aktor", "Username / NIS", "Aktivitas", "Kelas", "Kode Ujian", "Target", "Detail"];
+        const rows = rowsData.map(log => [
+            formatDateId(log.timestamp),
+            formatTimeId(log.timestamp),
+            ROLE_BADGE_META[log.actorRole]?.label || log.actorRole || "",
+            log.actorName || "",
+            log.actorUsername || "",
+            ACTION_META[log.action]?.label || log.action || "",
+            log.className || "",
+            log.examCode || "",
+            log.targetName || "",
+            log.details || ""
+        ].map(val => `"${String(val).replace(/"/g, '""')}"`).join(","));
+
+        const csv = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `Log_Activity_RobbaniExam_${Date.now()}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+
+        logActivity({
+            action: "EXPORT_CSV",
+            category: "SYSTEM",
+            targetName: "Log Activity CSV",
+            details: `Mengekspor ${rowsData.length} baris Log Activity ke CSV`,
+            severity: "info"
+        });
+    };
+
+    window.clearActivityLogs = function () {
+        if (currentUser?.role !== "ADMIN" || !fbDb || !window.Swal) return;
+        Swal.fire({
+            title: "Bersihkan Seluruh Log Activity?",
+            text: "Semua riwayat log aktivitas lama akan dihapus dari server dan pencatatan baru akan dimulai ulang.",
+            icon: "warning",
+            width: "36rem",
+            position: "center",
+            showCancelButton: true,
+            confirmButtonColor: "#dc2626",
+            confirmButtonText: "Ya, Bersihkan Log",
+            cancelButtonText: "Batal",
+            customClass: { popup: "robbani-swal-wide" }
+        }).then(res => {
+            if (res.isConfirmed) {
+                activityLogsMap = {};
+                fbDb.ref("activityLogs").remove().then(() => {
+                    logActivity({
+                        action: "CLEAR_LOGS",
+                        category: "SYSTEM",
+                        targetName: "Log Activity",
+                        details: "Super Admin membersihkan riwayat Log Activity lama",
+                        severity: "warning"
+                    });
+                    renderActivityLogs();
+                    showCenterSwal({ title: "Log Dibersihkan", text: "Riwayat log lama telah dihapus.", icon: "success", timer: 2000 });
+                });
+            }
+        });
+    };
 
     function checkViolationsAndTriggerAlerts() {
         if (!currentUser) return;
@@ -709,7 +1257,7 @@ document.addEventListener("DOMContentLoaded", function () {
         if (filtered.length === 0) {
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="8" class="text-center py-5 text-muted">
+                    <td colspan="9" class="text-center py-5 text-muted">
                         <i class="fas fa-user-clock fa-2x mb-2 opacity-50 d-block"></i>
                         Belum ada peserta ujian pada kelas akses Anda.
                     </td>
@@ -724,13 +1272,17 @@ document.addEventListener("DOMContentLoaded", function () {
             const exam = examsMap[s.examCode];
             const maxAllowed = (exam && exam.maxViolations) ? parseInt(exam.maxViolations) : 3;
             const st = String(s.status || "SEDANG UJIAN");
+            const timing = computeStudentTiming(s);
 
             let pillClass = "status-active";
             if (st === "SELESAI") pillClass = "status-finished";
             else if (st === "TERKUNCI" || vCount >= maxAllowed) pillClass = "status-locked";
             else if (vCount > 0 || st.startsWith("PERINGATAN")) pillClass = "status-warning";
 
-            const lastTime = s.lastUpdated ? new Date(s.lastUpdated).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+            const entryDateStr = formatDateId(timing.startedAt);
+            const entryTimeStr = formatTimeId(timing.startedAt);
+            const durasiStr = formatDurationClock(timing.elapsedSeconds);
+            const lastTime = s.lastUpdated ? formatTimeId(s.lastUpdated) : "";
 
             return `
                 <tr>
@@ -745,6 +1297,15 @@ document.addEventListener("DOMContentLoaded", function () {
                     </td>
                     <td><span class="badge bg-light text-dark border fw-semibold">${escapeHtml(s.className || "-")}</span></td>
                     <td><span class="font-mono small fw-bold text-primary">${escapeHtml(s.examCode || "-")}</span></td>
+                    <td class="text-nowrap">
+                        <div class="small fw-semibold text-dark"><i class="fas fa-calendar-day text-primary me-1"></i>${escapeHtml(entryDateStr)}</div>
+                        <div class="text-muted font-mono" style="font-size:0.72rem;">Masuk: ${escapeHtml(entryTimeStr)}</div>
+                        <div class="mt-1">
+                            <span class="entry-duration-pill" title="Durasi siswa di aplikasi ujian">
+                                <i class="fas fa-stopwatch"></i> ${escapeHtml(durasiStr)}
+                            </span>
+                        </div>
+                    </td>
                     <td><span class="status-pill ${pillClass}">${escapeHtml(st)}</span></td>
                     <td class="text-center">
                         <span class="fw-800 ${vCount > 0 ? "text-danger" : "text-success"}">${vCount} / ${maxAllowed}</span>
@@ -779,6 +1340,7 @@ document.addEventListener("DOMContentLoaded", function () {
         updateStatCards();
         renderExamsList();
         renderStudentsTable();
+        renderActivityLogs();
     }
 
     function renderExamTargetClassesCheckboxes(selected = []) {
@@ -856,6 +1418,15 @@ document.addEventListener("DOMContentLoaded", function () {
         examsMap[examCode] = examObj;
         saveExamsLocal();
         if (fbDb) fbDb.ref(`exams/${examCode}`).set(examObj);
+        logActivity({
+            action: existingCode ? "EDIT_EXAM" : "CREATE_EXAM",
+            category: "EXAM",
+            className: selectedClasses.join(", "),
+            examCode,
+            targetName: examObj.title,
+            details: `${existingCode ? "Mengubah" : "Membuat"} sesi ujian "${examObj.title}" (${examObj.subject || "-"}) • Kelas: ${selectedClasses.join(", ")}${examObj.token ? " • Pakai Token" : ""}`,
+            severity: "info"
+        });
 
         const modal = bootstrap.Modal.getInstance(document.getElementById("modalCreateExam"));
         if (modal) modal.hide();
@@ -937,6 +1508,15 @@ document.addEventListener("DOMContentLoaded", function () {
                 delete examsMap[examCode];
                 saveExamsLocal();
                 if (fbDb) fbDb.ref(`exams/${examCode}`).remove();
+                logActivity({
+                    action: "DELETE_EXAM",
+                    category: "EXAM",
+                    className: Array.isArray(exam.targetClasses) ? exam.targetClasses.join(", ") : "",
+                    examCode,
+                    targetName: exam.title || examCode,
+                    details: `Menghapus sesi ujian "${exam.title || examCode}" (${examCode})`,
+                    severity: "danger"
+                });
                 updateAllUI();
             }
         });
@@ -945,6 +1525,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // Remote Student Actions
     window.resetViolation = function (fbKey) {
         if (!fbDb || !fbKey) return;
+        const targetStudent = studentsStatusMap[fbKey];
         delete alertedViolationsMap[fbKey];
         const now = Date.now();
         fbDb.ref(`students/${fbKey}`).update({
@@ -954,6 +1535,15 @@ document.addEventListener("DOMContentLoaded", function () {
             remoteCommand: "UNLOCK",
             remoteMessage: "",
             remoteCommandAt: now
+        });
+        logActivity({
+            action: "UNLOCK_STUDENT",
+            category: "SUPERVISION",
+            className: targetStudent?.className || "",
+            examCode: targetStudent?.examCode || "",
+            targetName: targetStudent?.studentName || targetStudent?.name || fbKey,
+            details: `Membuka kunci layar ${targetStudent?.studentName || fbKey} (${targetStudent?.className || "-"}) secara jarak jauh`,
+            severity: "info"
         });
         showCenterSwal({
             title: "Perintah Buka Kunci Terkirim",
@@ -965,6 +1555,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     window.sendMessageToStudent = function (fbKey, studentName) {
         if (!fbDb || !fbKey || !window.Swal) return;
+        const targetStudent = studentsStatusMap[fbKey];
         Swal.fire({
             title: `Kirim Notifikasi ke ${studentName}`,
             html: `<p class="text-muted small mb-2">Pesan ini akan langsung muncul di tengah layar HP siswa beserta bunyi peringatan.</p>`,
@@ -984,6 +1575,15 @@ document.addEventListener("DOMContentLoaded", function () {
                     remoteCommand: "MESSAGE",
                     remoteMessage: msgText,
                     remoteCommandAt: Date.now()
+                });
+                logActivity({
+                    action: "SEND_MESSAGE",
+                    category: "SUPERVISION",
+                    className: targetStudent?.className || "",
+                    examCode: targetStudent?.examCode || "",
+                    targetName: studentName,
+                    details: `Mengirim pesan ke ${studentName}: "${msgText.slice(0, 100)}"`,
+                    severity: "info"
                 });
                 showCenterSwal({
                     title: `Notifikasi Terkirim ke ${studentName}`,
@@ -1063,6 +1663,14 @@ document.addEventListener("DOMContentLoaded", function () {
                     updates[`${s._fbKey}/remoteCommandAt`] = now;
                 });
                 fbDb.ref("students").update(updates).then(() => {
+                    logActivity({
+                        action: "MASS_MESSAGE",
+                        category: "SUPERVISION",
+                        className: classFilter === "ALL" ? "Semua Kelas" : classFilter,
+                        targetName: `${targets.length} Siswa`,
+                        details: `Mengirim pesan masal ke ${targets.length} siswa (${scopeLabel}): "${msgText.slice(0, 100)}"`,
+                        severity: "info"
+                    });
                     showCenterSwal({
                         title: `Pesan Masal Terkirim (${targets.length} Siswa)`,
                         html: `<div class="p-3 bg-light rounded-3 border text-dark fw-semibold">${escapeHtml(msgText)}</div>`,
@@ -1121,6 +1729,14 @@ document.addEventListener("DOMContentLoaded", function () {
                     updates[`${s._fbKey}/remoteCommandAt`] = now;
                 });
                 fbDb.ref("students").update(updates).then(() => {
+                    logActivity({
+                        action: "UNLOCK_ALL",
+                        category: "SUPERVISION",
+                        className: classFilter === "ALL" ? "Semua Kelas" : classFilter,
+                        targetName: `${targets.length} Siswa`,
+                        details: `Membuka kunci masal untuk ${targets.length} siswa terkunci (${scopeLabel})`,
+                        severity: "info"
+                    });
                     showCenterSwal({
                         title: `Buka Kunci Masal Terkirim (${targets.length} Siswa)`,
                         text: "Layar ujian di HP siswa yang terkunci akan langsung terbuka.",
@@ -1185,6 +1801,14 @@ document.addEventListener("DOMContentLoaded", function () {
                     updates[`${s._fbKey}/lastViolationReason`] = `Diakhiri masal oleh ${actorLabel}`;
                 });
                 fbDb.ref("students").update(updates).then(() => {
+                    logActivity({
+                        action: "FORCE_FINISH_ALL",
+                        category: "SUPERVISION",
+                        className: classesSummary,
+                        targetName: `${targets.length} Siswa`,
+                        details: `Mengakhiri ujian masal & melepas pin untuk ${targets.length} siswa (${scopeLabel})`,
+                        severity: "danger"
+                    });
                     showCenterSwal({
                         title: `Ujian Masal Diakhiri (${targets.length} Siswa)`,
                         text: "Aplikasi di HP seluruh siswa target otomatis melepas pin dan menutup sesi ujian.",
@@ -1218,11 +1842,21 @@ document.addEventListener("DOMContentLoaded", function () {
             customClass: { popup: "robbani-swal-wide" }
         }).then(res => {
             if (res.isConfirmed) {
+                const targetStudent = studentsStatusMap[fbKey];
                 fbDb.ref(`students/${fbKey}`).update({
                     status: "SELESAI",
                     remoteCommand: "FORCE_FINISH",
                     remoteCommandAt: Date.now(),
                     lastViolationReason: "Diakhiri paksa oleh Pengawas"
+                });
+                logActivity({
+                    action: "FORCE_FINISH",
+                    category: "SUPERVISION",
+                    className: targetStudent?.className || "",
+                    examCode: targetStudent?.examCode || "",
+                    targetName: studentName,
+                    details: `Mengakhiri paksa sesi ujian ${studentName} (${targetStudent?.className || "-"})`,
+                    severity: "warning"
                 });
                 showCenterSwal({
                     title: "Perintah Akhiri Ujian Terkirim",
@@ -1260,19 +1894,44 @@ document.addEventListener("DOMContentLoaded", function () {
 
     window.removeStudentSession = function (fbKey) {
         if (fbDb && fbKey) {
+            const targetStudent = studentsStatusMap[fbKey];
             delete alertedViolationsMap[fbKey];
+            delete studentEntryMetaMap[fbKey];
             fbDb.ref(`students/${fbKey}`).remove();
+            fbDb.ref(`studentEntryMeta/${fbKey}`).remove();
+            logActivity({
+                action: "REMOVE_STUDENT",
+                category: "SUPERVISION",
+                className: targetStudent?.className || "",
+                examCode: targetStudent?.examCode || "",
+                targetName: targetStudent?.studentName || targetStudent?.name || fbKey,
+                details: `Menghapus baris peserta ${targetStudent?.studentName || fbKey} (${targetStudent?.className || "-"})`,
+                severity: "info"
+            });
         }
     };
 
     window.clearFinishedStudents = function () {
         if (!fbDb) return;
+        const removed = [];
         getVisibleStudents().forEach(s => {
             if (s.status === "SELESAI" && s._fbKey) {
                 delete alertedViolationsMap[s._fbKey];
+                delete studentEntryMetaMap[s._fbKey];
                 fbDb.ref(`students/${s._fbKey}`).remove();
+                fbDb.ref(`studentEntryMeta/${s._fbKey}`).remove();
+                removed.push(s.studentName || s._fbKey);
             }
         });
+        if (removed.length > 0) {
+            logActivity({
+                action: "CLEAR_FINISHED",
+                category: "SUPERVISION",
+                targetName: `${removed.length} Peserta Selesai`,
+                details: `Membersihkan ${removed.length} baris peserta berstatus SELESAI`,
+                severity: "info"
+            });
+        }
     };
 
     window.publishBroadcast = function () {
@@ -1281,6 +1940,13 @@ document.addEventListener("DOMContentLoaded", function () {
         fbDb.ref("settings/announcement").set({
             message: msg,
             updatedAt: Date.now()
+        });
+        logActivity({
+            action: msg ? "PUBLISH_BROADCAST" : "CLEAR_BROADCAST",
+            category: "SYSTEM",
+            targetName: "Pengumuman Beranda",
+            details: msg ? `Menayangkan pengumuman beranda: "${msg.slice(0, 120)}"` : "Menghapus banner pengumuman beranda siswa",
+            severity: "info"
         });
         showCenterSwal({
             title: msg ? "Pengumuman Ditayangkan" : "Pengumuman Dihapus",
@@ -1302,17 +1968,23 @@ document.addEventListener("DOMContentLoaded", function () {
             showCenterSwal({ title: "Belum Ada Data", text: "Belum ada aktivitas siswa pada kelas akses Anda.", icon: "info", timer: 2200 });
             return;
         }
-        const headers = ["Nama Siswa", "NIS", "Kelas", "Kode Ujian", "Status", "Pelanggaran", "Catatan Terakhir", "Sisa Waktu"];
-        const rows = studentList.map(s => [
-            s.studentName || s.name || "",
-            s.nis || "",
-            s.className || "",
-            s.examCode || "",
-            s.status || "",
-            s.violationCount || 0,
-            s.lastViolationReason || "",
-            formatTime(s.remainingSeconds)
-        ].map(val => `"${String(val).replace(/"/g, '""')}"`).join(","));
+        const headers = ["Nama Siswa", "NIS", "Kelas", "Kode Ujian", "Tanggal Masuk", "Jam Masuk", "Durasi Masuk", "Status", "Pelanggaran", "Catatan Terakhir", "Sisa Waktu"];
+        const rows = studentList.map(s => {
+            const timing = computeStudentTiming(s);
+            return [
+                s.studentName || s.name || "",
+                s.nis || "",
+                s.className || "",
+                s.examCode || "",
+                formatDateId(timing.startedAt),
+                formatTimeId(timing.startedAt),
+                formatDurationClock(timing.elapsedSeconds),
+                s.status || "",
+                s.violationCount || 0,
+                s.lastViolationReason || "",
+                formatTime(s.remainingSeconds)
+            ].map(val => `"${String(val).replace(/"/g, '""')}"`).join(",");
+        });
 
         const csv = "\uFEFF" + [headers.join(","), ...rows].join("\n");
         const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -1324,17 +1996,45 @@ document.addEventListener("DOMContentLoaded", function () {
         link.click();
         document.body.removeChild(link);
         URL.revokeObjectURL(url);
+
+        logActivity({
+            action: "EXPORT_CSV",
+            category: "SYSTEM",
+            targetName: "Laporan Peserta CSV",
+            details: `Mengekspor laporan ${studentList.length} peserta ujian ke CSV`,
+            severity: "info"
+        });
     };
 
     window.saveServerAndAdminConfig = function () {
         const url = document.getElementById("firebaseDbUrl")?.value.trim();
         const newPass = document.getElementById("newAdminPassword")?.value.trim();
+        const urlChanged = Boolean(url && url !== firebaseDbUrl);
+
         if (newPass && fbDb) {
             fbDb.ref("settings/adminAuth").set({ password: newPass, updatedAt: Date.now() });
         }
-        if (url) {
+        if (urlChanged) {
             localStorage.setItem("robbani_firebase_db_url", url);
-            location.reload();
+        }
+        if (newPass || urlChanged) {
+            logActivity({
+                action: "UPDATE_SERVER_CONFIG",
+                category: "SYSTEM",
+                targetName: "Konfigurasi Server",
+                details: `${newPass ? "Mengubah password Admin" : ""}${newPass && urlChanged ? " & " : ""}${urlChanged ? `Mengubah URL Server ke ${url}` : ""}`,
+                severity: "warning"
+            });
+        }
+
+        if (urlChanged) {
+            setTimeout(() => location.reload(), 300);
+        } else {
+            const modalEl = document.getElementById("modalServerConfig");
+            const modal = modalEl ? bootstrap.Modal.getInstance(modalEl) : null;
+            if (modal) modal.hide();
+            document.getElementById("newAdminPassword").value = "";
+            showCenterSwal({ title: "Pengaturan Disimpan", text: "Konfigurasi berhasil diperbarui.", icon: "success", timer: 2000 });
         }
     };
 
@@ -1346,6 +2046,16 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("filterClass")?.addEventListener("change", renderStudentsTable);
     document.getElementById("filterStatus")?.addEventListener("change", renderStudentsTable);
     document.getElementById("searchStudent")?.addEventListener("input", renderStudentsTable);
+
+    document.getElementById("filterLogRole")?.addEventListener("change", renderActivityLogs);
+    document.getElementById("filterLogCategory")?.addEventListener("change", renderActivityLogs);
+    document.getElementById("searchActivityLog")?.addEventListener("input", renderActivityLogs);
+
+    setInterval(() => {
+        if (!currentUser || activeTabName !== "monitoring" || document.hidden) return;
+        const hasLive = getVisibleStudents().some(s => String(s.status || "").toUpperCase() !== "SELESAI");
+        if (hasLive) renderStudentsTable();
+    }, 10000);
 
     applyRoleUI();
 });
